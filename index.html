@@ -1,11 +1,191 @@
 <!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8">
-    <title>雲端測驗平台</title>
-  </head>
-  <body>
-    <h1>指揮官，前端網頁基地建立成功！</h1>
-    <!-- TODO: 【未來擴充】測驗平台的介面與按鈕，未來會從這裡開始長出來 -->
-  </body>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>個人練習平台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="font-m">
+<header class="topbar">
+  <div class="brand" onclick="goHome()" title="回首頁">🌟 個人練習平台</div>
+  <div class="top-controls">
+    <button class="ctrl-btn" id="btn-sound" onclick="toggleSound()" title="音效開關">🔊</button>
+    <button class="ctrl-btn" onclick="changeFont(-1)" title="字體變小">A−</button>
+    <button class="ctrl-btn" onclick="changeFont(1)" title="字體變大">A＋</button>
+  </div>
+</header>
+
+<main id="app">
+
+  <!-- ============ 登入 ============ -->
+  <section id="screen-login" class="screen">
+    <div class="hero">
+      <div class="mascot">📚</div>
+      <h1>個人練習平台</h1>
+      <p class="subtitle">五上期末考 · 國語・數學・自然・社會</p>
+      <p class="subtitle small">掃描 QR Code 進來的小朋友，先登入再開始練習喔！</p>
+    </div>
+    <div class="card login-card">
+      <h2>👋 同學你好，請登入</h2>
+      <label>選擇你的班級</label>
+      <div class="class-grid" id="class-grid"></div>
+      <label for="name-input">輸入你的姓名</label>
+      <input id="name-input" type="text" placeholder="請輸入姓名（例如：王小明）" autocomplete="off">
+      <div class="error" id="login-error"></div>
+      <button class="btn btn-primary btn-block" onclick="doLogin()">開始練習 🚀</button>
+      <p class="hint">登入方式：選班級＋自己打字輸入姓名</p>
+    </div>
+    <div class="teacher-link">
+      <button class="btn btn-ghost" onclick="showTeacher()">我是老師 👩‍🏫（老師入口）</button>
+    </div>
+  </section>
+
+  <!-- ============ 首頁 ============ -->
+  <section id="screen-home" class="screen hidden">
+    <div class="card welcome-card">
+      <div class="welcome-mascot">🌟</div>
+      <h2 id="home-greeting">你好！</h2>
+      <p id="home-sub" class="muted"></p>
+      <div class="stat-row">
+        <div class="stat"><div class="stat-num" id="stat-stars">⭐ 0</div><div class="stat-label">累積星星</div></div>
+        <div class="stat"><div class="stat-num" id="stat-practices">0</div><div class="stat-label">練習次數</div></div>
+        <div class="stat"><div class="stat-num" id="stat-accuracy">—</div><div class="stat-label">平均答對率</div></div>
+        <div class="stat"><div class="stat-num" id="stat-streak">0</div><div class="stat-label">最佳連勝</div></div>
+      </div>
+      <div id="badge-row" class="badge-row"></div>
+    </div>
+    <div id="resume-box" class="card resume-card hidden">
+      <h3>⏸️ 上次練習還沒做完</h3>
+      <p id="resume-info" class="muted"></p>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="resumeSession()">繼續練習</button>
+        <button class="btn btn-ghost" onclick="discardSession()">重新開始</button>
+      </div>
+    </div>
+    <div class="menu-grid">
+      <button class="menu-card menu-practice" onclick="showSetup()">
+        <div class="menu-icon">✏️</div><div class="menu-title">開始練習</div>
+        <div class="menu-desc">五上期末考 · 四科題庫</div>
+      </button>
+      <button class="menu-card menu-wrong" onclick="showWrongBook()">
+        <div class="menu-icon">📕</div><div class="menu-title">我的錯題本</div>
+        <div class="menu-desc" id="wrong-count-desc">還沒有錯題</div>
+      </button>
+      <button class="menu-card menu-report" onclick="showMyReport()">
+        <div class="menu-icon">📊</div><div class="menu-title">我的成績</div>
+        <div class="menu-desc">看看自己的練習成果</div>
+      </button>
+    </div>
+    <button class="btn btn-ghost btn-block" onclick="doLogout()">登出（換人登入）</button>
+  </section>
+
+  <!-- ============ 選科／選版本／選題數 ============ -->
+  <section id="screen-setup" class="screen hidden">
+    <button class="btn btn-ghost" onclick="goHome()">← 回首頁</button>
+    <h2>📝 開始練習</h2>
+    <p class="muted">五上期末考 · 先選科目，再選版本和題數</p>
+    <h3>1️⃣ 選科目</h3>
+    <div class="subject-grid" id="subject-grid"></div>
+    <h3>2️⃣ 選版本</h3>
+    <div id="version-list" class="version-list"><p class="muted">請先選科目</p></div>
+    <h3>3️⃣ 選題數</h3>
+    <div class="count-grid" id="count-grid"></div>
+    <p class="muted small" id="setup-note"></p>
+    <button class="btn btn-primary btn-block big" id="btn-start" onclick="startPractice()" disabled>開始練習 🚀</button>
+  </section>
+
+  <!-- ============ 練習 ============ -->
+  <section id="screen-practice" class="screen hidden">
+    <div class="practice-top">
+      <div class="progress-wrap">
+        <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+        <div class="progress-text"><span id="progress-label">第 1 / 10 題</span><span id="timer-label">⏱ 00:00</span></div>
+      </div>
+      <div class="practice-actions">
+        <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
+        <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
+      </div>
+    </div>
+    <div class="card question-card">
+      <div class="q-meta"><span id="q-subject" class="tag"></span><span id="q-version" class="muted small"></span></div>
+      <div class="q-stem" id="q-stem"></div>
+      <div class="q-options" id="q-options"></div>
+      <div class="q-hint muted small" id="q-hint"></div>
+    </div>
+    <div class="btn-row practice-nav">
+      <button class="btn btn-ghost" id="btn-prev" onclick="prevQuestion()">← 上一題</button>
+      <button class="btn btn-primary" id="btn-next" onclick="nextQuestion()">下一題 →</button>
+    </div>
+  </section>
+
+  <!-- ============ 成績 ============ -->
+  <section id="screen-result" class="screen hidden">
+    <div class="card result-card">
+      <div class="result-stars" id="result-stars">⭐⭐⭐</div>
+      <h2 id="result-title">太棒了！</h2>
+      <div class="result-score"><span id="result-pct">100%</span></div>
+      <p id="result-detail" class="muted"></p>
+      <p id="result-time" class="muted"></p>
+      <div class="badge-row" id="result-badges"></div>
+    </div>
+    <h3>📖 對錯與解析 <span class="muted small">（答完才看得到喔）</span></h3>
+    <div id="review-list"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="showSetup()">再練一次</button>
+      <button class="btn btn-ghost" onclick="showWrongBook()">去錯題本看看</button>
+      <button class="btn btn-ghost" onclick="goHome()">回首頁</button>
+    </div>
+  </section>
+
+  <!-- ============ 錯題本 ============ -->
+  <section id="screen-wrong" class="screen hidden">
+    <button class="btn btn-ghost" onclick="goHome()">← 回首頁</button>
+    <h2>📕 我的錯題本</h2>
+    <p class="muted">錯題要連續答對 <b>2 次</b> 才算真正學會喔！答錯一次就要重新計算。</p>
+    <div id="wrong-summary" class="card"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btn-wrong-practice" onclick="startWrongPractice()">開始錯題複習</button>
+    </div>
+    <div id="wrong-list"></div>
+  </section>
+
+  <!-- ============ 我的成績 ============ -->
+  <section id="screen-report" class="screen hidden">
+    <button class="btn btn-ghost" onclick="goHome()">← 回首頁</button>
+    <h2>📊 我的成績</h2>
+    <div id="my-report"></div>
+  </section>
+
+  <!-- ============ 老師後台 ============ -->
+  <section id="screen-teacher" class="screen hidden">
+    <div class="btn-row">
+      <button class="btn btn-ghost" onclick="exitTeacher()">← 回登入頁</button>
+      <button class="btn btn-primary" onclick="exportCSV()">📥 匯出成績表（CSV）</button>
+    </div>
+    <h2>👩‍🏫 老師後台 <span class="muted small">（本地測試版）</span></h2>
+    <p class="muted small">本機測試版：顯示的是這台裝置上儲存的練習紀錄。正式版會連到雲端資料庫，彙整全班紀錄。</p>
+    <h3>📋 成績總表</h3>
+    <div class="table-wrap"><table id="teacher-table">
+      <thead><tr><th>班級</th><th>姓名</th><th>練習次數</th><th>累計題數</th><th>答對題數</th><th>平均答對率</th><th>錯題數</th><th>星星</th></tr></thead>
+      <tbody id="teacher-tbody"></tbody>
+    </table></div>
+    <h3>🎯 全班常錯題（前 10 名）</h3>
+    <div id="teacher-missed"></div>
+    <h3>🧑‍🎓 各科答對率</h3>
+    <div id="teacher-subjects"></div>
+  </section>
+
+</main>
+
+<!-- 圖片放大 -->
+<div id="lightbox" class="lightbox hidden" onclick="closeLightbox()">
+  <img id="lightbox-img" src="" alt="放大圖片">
+  <div class="lightbox-hint">點一下任意處關閉</div>
+</div>
+
+<script src="students.js"></script>
+<script src="questions.js"></script>
+<script src="app.js"></script>
+</body>
 </html>
