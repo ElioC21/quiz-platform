@@ -26,6 +26,187 @@ function recordLabel(r) {
 }
 const COUNTS = [5, 10, 15, 20, 30];
 
+/* ---------- Supabase（雲端資料庫） ---------- */
+const SUPABASE_URL = "https://vcaecbwhjgawjtqixdce.supabase.co";
+const SUPABASE_KEY = "sb_publishable_1hQGNFOep0g6CCPYKFcOAg_iKe8XPRA"; // publishable 金鑰，設計上就是公開的，可嵌在前端程式碼
+let sb = null;
+try {
+  if (window.supabase && window.supabase.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+} catch (e) { sb = null; }
+let cloudStatus = sb ? "unknown" : "off"; // online=雲端正常，off=離線或無雲端，unknown=尚未測通
+
+function cloudTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms || 6000))]);
+}
+async function cloudPing() {
+  if (!sb) { cloudStatus = "off"; return false; }
+  try {
+    const { error } = await cloudTimeout(sb.from("practice_records").select("id").limit(1), 6000);
+    if (error) { cloudStatus = "off"; return false; }
+    cloudStatus = "online"; return true;
+  } catch (e) { cloudStatus = "off"; return false; }
+}
+/* 待上傳佇列（離線時先存本機，連線後補上傳） */
+function pendingKey(cls, name) { return "ppq_pending_" + cls + "_" + name; }
+function loadPending(cls, name) {
+  try { return JSON.parse(localStorage.getItem(pendingKey(cls, name)) || "[]"); } catch (e) { return []; }
+}
+function savePending(cls, name, ops) { localStorage.setItem(pendingKey(cls, name), JSON.stringify(ops)); }
+function enqueueOp(cls, name, op) { const ops = loadPending(cls, name); ops.push(op); savePending(cls, name, ops); }
+function recordFingerprint(r) {
+  return [r.date, r.subject, r.qmode || "", r.total, r.correct, r.seconds, r.mode || "practice"].join("|");
+}
+function cloudRecordFromLocal(r, cls, name) {
+  return { id: r.id || newUuid(), class: cls, name, date: r.date, subject: r.subject, qmode: r.qmode || "choice", total: r.total, correct: r.correct, seconds: r.seconds || 0 };
+}
+function localRecordFromCloud(row) {
+  return { date: row.date, subject: row.subject, qmode: row.qmode || "choice", total: row.total, correct: row.correct, seconds: row.seconds || 0, mode: "practice" };
+}
+async function cloudInsertRecord(cls, name, rec) {
+  if (!sb) return false;
+  if (!rec.id) rec.id = newUuid(); // id 寫在紀錄物件上，重送時沿用同一 id，不會重複寫入
+  try {
+    const { error } = await cloudTimeout(sb.from("practice_records").upsert(cloudRecordFromLocal(rec, cls, name), { onConflict: "id" }), 15000);
+    return !error;
+  } catch (e) { return false; }
+}
+async function cloudUpsertWrong(cls, name, entries) {
+  if (!sb || !entries.length) return true;
+  try {
+    const rows = entries.map(en => ({ class: cls, name, question_id: en.qid, streak: en.streak, wrong_count: en.wrongCount }));
+    const { error } = await cloudTimeout(sb.from("wrong_questions").upsert(rows), 8000);
+    return !error;
+  } catch (e) { return false; }
+}
+async function cloudDeleteWrong(cls, name, qids) {
+  if (!sb || !qids.length) return true;
+  try {
+    const { error } = await cloudTimeout(sb.from("wrong_questions").delete().eq("class", cls).eq("name", name).in("question_id", qids), 8000);
+    return !error;
+  } catch (e) { return false; }
+}
+async function cloudLoadStudent(cls, name) {
+  if (!sb) return null;
+  try {
+    const [recRes, wrongRes] = await Promise.all([
+      cloudTimeout(sb.from("practice_records").select("*").eq("class", cls).eq("name", name).order("created_at", { ascending: true }), 8000),
+      cloudTimeout(sb.from("wrong_questions").select("*").eq("class", cls).eq("name", name), 8000),
+    ]);
+    if (recRes.error || wrongRes.error) return null;
+    return { records: recRes.data || [], wrong: wrongRes.data || [] };
+  } catch (e) { return null; }
+}
+async function cloudLoadAll() {
+  if (!sb) return null;
+  try {
+    const [recRes, wrongRes] = await Promise.all([
+      cloudTimeout(sb.from("practice_records").select("*").order("created_at", { ascending: true }), 10000),
+      cloudTimeout(sb.from("wrong_questions").select("*"), 10000),
+    ]);
+    if (recRes.error || wrongRes.error) return null;
+    return { records: recRes.data || [], wrong: wrongRes.data || [] };
+  } catch (e) { return null; }
+}
+async function cloudInsertArchive(archive) {
+  if (!sb) return false;
+  if (!archive.id) archive.id = newUuid();
+  try {
+    const { error } = await cloudTimeout(sb.from("archives").upsert({ id: archive.id, label: archive.label, exam: archive.exam, records: archive.records, wrong_questions: archive.wrong_questions }, { onConflict: "id" }), 15000);
+    return !error;
+  } catch (e) { return false; }
+}
+async function cloudLoadArchives() {
+  if (!sb) return null;
+  try {
+    const { data, error } = await cloudTimeout(sb.from("archives").select("*").order("created_at", { ascending: false }), 8000);
+    if (error) return null;
+    return data || [];
+  } catch (e) { return null; }
+}
+async function cloudDeleteAllData() {
+  if (!sb) return false;
+  try {
+    const [r1, r2] = await Promise.all([
+      cloudTimeout(sb.from("practice_records").delete().neq("id", "00000000-0000-0000-0000-000000000000"), 8000),
+      cloudTimeout(sb.from("wrong_questions").delete().neq("class", ""), 8000),
+    ]);
+    return !r1.error && !r2.error;
+  } catch (e) { return false; }
+}
+async function cloudDeleteStudent(cls, name) {
+  if (!sb) return false;
+  try {
+    const [r1, r2] = await Promise.all([
+      cloudTimeout(sb.from("practice_records").delete().eq("class", cls).eq("name", name), 8000),
+      cloudTimeout(sb.from("wrong_questions").delete().eq("class", cls).eq("name", name), 8000),
+    ]);
+    return !r1.error && !r2.error;
+  } catch (e) { return false; }
+}
+async function flushPending(cls, name) {
+  if (!sb) return false;
+  const ops = loadPending(cls, name);
+  let i = 0;
+  for (; i < ops.length; i++) {
+    const op = ops[i];
+    let done = false;
+    try {
+      if (op.type === "record") done = await cloudInsertRecord(cls, name, op.record);
+      else if (op.type === "wrongUpsert") done = await cloudUpsertWrong(cls, name, op.entries);
+      else if (op.type === "wrongDelete") done = await cloudDeleteWrong(cls, name, op.qids);
+      else if (op.type === "archive") done = await cloudInsertArchive(op.archive);
+    } catch (e) { done = false; }
+    if (!done) break;
+  }
+  savePending(cls, name, ops.slice(i));
+  return i === ops.length;
+}
+/* 練習完成後的雲端寫入（不阻塞畫面；離線時排入佇列） */
+async function cloudPersistPractice(cls, name, record, wrongEntries, clearedQids) {
+  const queueAll = () => {
+    enqueueOp(cls, name, { type: "record", record });
+    if (wrongEntries.length) enqueueOp(cls, name, { type: "wrongUpsert", entries: wrongEntries });
+    if (clearedQids.length) enqueueOp(cls, name, { type: "wrongDelete", qids: clearedQids });
+  };
+  if (!sb) { queueAll(); return; }
+  if (!await cloudPing()) { queueAll(); return; }
+  await flushPending(cls, name);
+  if (!await cloudInsertRecord(cls, name, record)) enqueueOp(cls, name, { type: "record", record });
+  if (wrongEntries.length && !await cloudUpsertWrong(cls, name, wrongEntries)) enqueueOp(cls, name, { type: "wrongUpsert", entries: wrongEntries });
+  if (clearedQids.length && !await cloudDeleteWrong(cls, name, clearedQids)) enqueueOp(cls, name, { type: "wrongDelete", qids: clearedQids });
+}
+/* 登入時與雲端同步：首次同步把本機舊資料搬上雲端，之後以雲端為準 */
+async function syncStudentOnLogin(cls, name) {
+  if (!sb) return;
+  try {
+    if (!await cloudPing()) return;
+    await flushPending(cls, name);
+    const cloud = await cloudLoadStudent(cls, name);
+    if (!cloud) return;
+    const store = getStore(cls, name);
+    const firstSync = cloud.records.length === 0 && cloud.wrong.length === 0;
+    if (firstSync) {
+      for (const r of store.records) { await cloudInsertRecord(cls, name, r); }
+      const wrongEntries = Object.entries(store.wrong).map(([qid, w]) => ({ qid, streak: w.streak, wrongCount: w.wrongCount }));
+      if (wrongEntries.length) await cloudUpsertWrong(cls, name, wrongEntries);
+      return;
+    }
+    store.records = cloud.records.map(localRecordFromCloud);
+    store.wrong = {};
+    for (const w of cloud.wrong) {
+      store.wrong[w.question_id] = { streak: w.streak || 0, wrongCount: w.wrong_count || 0 };
+      store.practiced[w.question_id] = 1;
+    }
+    store.stars = store.records.reduce((a, r) => a + starsFor(Math.round(r.correct / r.total * 100)), 0);
+    if (store.records.length >= 1) awardBadge(store, "first");
+    if (store.records.some(r => r.correct === r.total && r.total > 0)) awardBadge(store, "perfect");
+    if (store.records.length >= 10) awardBadge(store, "diligent");
+    if (store.stars >= 100) awardBadge(store, "star100");
+    saveStore(cls, name, store);
+  } catch (e) { /* 同步失敗時安靜退回本機資料 */ }
+}
+
+
 /* ---------- 工具 ---------- */
 const $ = (id) => document.getElementById(id);
 function escapeHtml(s) {
@@ -45,6 +226,11 @@ function fmtTime(sec) {
   return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
 }
 function todayStr() { return new Date().toISOString().slice(0, 10); }
+/* 每筆紀錄的唯一 id（client 端產生），讓雲端寫入可重送而不重複 */
+function newUuid() {
+  if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+  return "id-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
 
 /* ---------- 音效 ---------- */
 let soundOn = localStorage.getItem("ppq_sound") !== "0";
@@ -128,7 +314,7 @@ function buildClassGrid() {
     grid.appendChild(b);
   }
 }
-function doLogin() {
+async function doLogin() {
   const name = $("name-input").value.trim();
   const err = $("login-error");
   if (!selectedClass) { err.textContent = "請先選擇班級"; return; }
@@ -139,6 +325,13 @@ function doLogin() {
   localStorage.setItem("ppq_user", JSON.stringify(currentUser));
   err.textContent = "";
   sCorrect();
+  // 登入後與雲端同步（12 秒內沒回應就先用本機資料，不卡住學生）
+  try {
+    await Promise.race([
+      syncStudentOnLogin(currentUser.class, currentUser.name),
+      new Promise(r => setTimeout(r, 12000)),
+    ]);
+  } catch (e) {}
   renderHome();
 }
 function doLogout() {
@@ -552,6 +745,7 @@ function finishSession() {
   const store = getStore(currentUser.class, currentUser.name);
   let correct = 0, bestRun = 0, run = 0;
   const results = [];
+  const wrongChanged = [], clearedQids = [];
   for (const qid of session.qids) {
     const q = QUESTIONS.find(x => x.id === qid);
     const ans = session.answers[qid];
@@ -563,12 +757,14 @@ function finishSession() {
     if (ok) {
       if (store.wrong[qid]) {
         store.wrong[qid].streak += 1;
-        if (store.wrong[qid].streak >= 2) { delete store.wrong[qid]; store.cleared += 1; }
+        if (store.wrong[qid].streak >= 2) { delete store.wrong[qid]; store.cleared += 1; clearedQids.push(qid); }
+        else wrongChanged.push({ qid, streak: store.wrong[qid].streak, wrongCount: store.wrong[qid].wrongCount });
       }
     } else {
       if (!store.wrong[qid]) store.wrong[qid] = { streak: 0, wrongCount: 0 };
       store.wrong[qid].streak = 0;
       store.wrong[qid].wrongCount += 1;
+      wrongChanged.push({ qid, streak: 0, wrongCount: store.wrong[qid].wrongCount });
     }
   }
   const pct = Math.round(correct / session.qids.length * 100);
@@ -576,8 +772,9 @@ function finishSession() {
   store.stars += stars;
   store.bestStreak = Math.max(store.bestStreak, bestRun);
   const newBadges = [];
-  store.records.push({ date: todayStr(), subject: session.subject, qmode: session.qmode,
-    total: session.qids.length, correct, seconds: session.elapsed, mode: session.mode });
+  const newRecord = { id: newUuid(), date: todayStr(), subject: session.subject, qmode: session.qmode,
+    total: session.qids.length, correct, seconds: session.elapsed, mode: session.mode };
+  store.records.push(newRecord);
   if (store.records.length === 1 && awardBadge(store, "first")) newBadges.push("first");
   if (pct === 100 && awardBadge(store, "perfect")) newBadges.push("perfect");
   if (bestRun >= 5 && awardBadge(store, "streak5")) newBadges.push("streak5");
@@ -585,6 +782,8 @@ function finishSession() {
   if (store.cleared >= 10 && awardBadge(store, "clearer")) newBadges.push("clearer");
   if (store.stars >= 100 && awardBadge(store, "star100")) newBadges.push("star100");
   saveStore(currentUser.class, currentUser.name, store);
+  // 雲端同步（不阻塞畫面；離線時先排入待上傳佇列）
+  cloudPersistPractice(currentUser.class, currentUser.name, newRecord, wrongChanged, clearedQids);
   clearSession();
   const modeLabel = session.mode === "wrong" ? "錯題複習" : sessionLabel(session);
   session = null;
@@ -700,6 +899,9 @@ function showMyReport() {
 }
 
 /* ---------- 老師後台 ---------- */
+let teacherArchives = [];        // 雲端 archives 列表
+let teacherViewingArchive = null; // 正在查看的封存（null = 目前成績）
+
 function allStudentStores() {
   const out = [];
   for (let i = 0; i < localStorage.length; i++) {
@@ -713,26 +915,76 @@ function allStudentStores() {
   }
   return out;
 }
-function showTeacher() {
-  stopTimer();
-  const rows = ROSTER.students.map(s => {
-    const store = getStore(s.class, s.name);
-    const total = store.records.reduce((a, r) => a + r.total, 0);
-    const correct = store.records.reduce((a, r) => a + r.correct, 0);
-    return { class: s.class, name: s.name, practices: store.records.length,
-      total, correct, pct: total ? Math.round(correct / total * 100) : null,
-      wrong: Object.keys(store.wrong).length, stars: store.stars };
-  });
-  rows.sort((a, b) => a.class.localeCompare(b.class) || a.name.localeCompare(b.name, "zh-Hant"));
-  $("teacher-tbody").innerHTML = rows.map(r =>
-    `<tr><td>${r.class}</td><td>${escapeHtml(r.name)}</td><td>${r.practices}</td><td>${r.total}</td><td>${r.correct}</td><td>${r.pct === null ? "—" : r.pct + "%"}</td><td>${r.wrong}</td><td>⭐ ${r.stars}</td></tr>`).join("");
-  // 常錯題
-  const missed = {};
-  for (const { store } of allStudentStores()) {
-    for (const [qid, w] of Object.entries(store.wrong || {})) {
-      missed[qid] = (missed[qid] || 0) + (w.wrongCount || 1);
+/* 讀取老師要看的資料：雲端優先，連不上時退回本機 */
+async function loadTeacherData() {
+  if (sb) {
+    const okPing = await cloudPing();
+    if (okPing) {
+      const all = await cloudLoadAll();
+      if (all) return { records: all.records, wrong: all.wrong, source: "cloud" };
     }
   }
+  const records = [], wrong = [];
+  for (const s of ROSTER.students) {
+    const store = getStore(s.class, s.name);
+    for (const r of store.records || []) records.push({ class: s.class, name: s.name, date: r.date, subject: r.subject, qmode: r.qmode, total: r.total, correct: r.correct, seconds: r.seconds || 0 });
+    for (const [qid, w] of Object.entries(store.wrong || {})) wrong.push({ class: s.class, name: s.name, question_id: qid, streak: w.streak, wrong_count: w.wrongCount });
+  }
+  return { records, wrong, source: "local" };
+}
+function aggregateRows(records, wrong) {
+  return ROSTER.students.map(s => {
+    const recs = records.filter(r => r.class === s.class && r.name === s.name);
+    const total = recs.reduce((a, r) => a + r.total, 0);
+    const correct = recs.reduce((a, r) => a + r.correct, 0);
+    const stars = recs.reduce((a, r) => a + starsFor(Math.round(r.correct / r.total * 100)), 0);
+    return { class: s.class, name: s.name, practices: recs.length,
+      total, correct, pct: total ? Math.round(correct / total * 100) : null,
+      wrong: wrong.filter(w => w.class === s.class && w.name === s.name).length, stars };
+  }).sort((a, b) => a.class.localeCompare(b.class) || a.name.localeCompare(b.name, "zh-Hant"));
+}
+async function showTeacher() {
+  stopTimer();
+  teacherViewingArchive = null;
+  await renderTeacher();
+  show("teacher");
+}
+async function renderTeacher() {
+  // 先把老師端待處理的操作（離線時排入的封存／刪除）同步上雲端
+  if (sb && await cloudPing()) await flushTeacherPending();
+  let data, source;
+  if (teacherViewingArchive) {
+    data = { records: teacherViewingArchive.records || [], wrong: teacherViewingArchive.wrong_questions || [] };
+    source = "archive";
+  } else {
+    const loaded = await loadTeacherData();
+    data = loaded; source = loaded.source;
+  }
+  const statusEl = $("teacher-cloud-status");
+  if (statusEl) {
+    statusEl.textContent = source === "cloud" ? "☁️ 已連線雲端資料庫：顯示全班所有裝置的彙整紀錄。"
+      : source === "archive" ? "📦 正在查看封存「" + teacherViewingArchive.label + "」（唯讀，不可刪除或再次封存）。"
+      : "⚠️ 目前為本機資料（連不上雲端資料庫，只顯示這台裝置的紀錄）。";
+  }
+  // 封存選單
+  const sel = $("archive-select");
+  if (sel) {
+    if (sb && cloudStatus === "online") {
+      const list = await cloudLoadArchives();
+      if (list) teacherArchives = list;
+    }
+    const cur = teacherViewingArchive ? String(teacherViewingArchive.id) : "";
+    sel.innerHTML = `<option value="">目前成績</option>` + teacherArchives.map(a =>
+      `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}（${escapeHtml(String(a.created_at || "").slice(0, 10))}）</option>`).join("");
+    sel.value = cur;
+  }
+  const rows = aggregateRows(data.records, data.wrong);
+  const viewingArchive = !!teacherViewingArchive;
+  $("teacher-tbody").innerHTML = rows.map(r =>
+    `<tr><td>${r.class}</td><td>${escapeHtml(r.name)}</td><td>${r.practices}</td><td>${r.total}</td><td>${r.correct}</td><td>${r.pct === null ? "—" : r.pct + "%"}</td><td>${r.wrong}</td><td>⭐ ${r.stars}</td><td>${viewingArchive ? "—" : `<button class="btn btn-ghost small" data-del-student="${escapeHtml(r.class)}|${escapeHtml(r.name)}">🗑 刪除</button>`}</td></tr>`).join("");
+  // 常錯題
+  const missed = {};
+  for (const w of data.wrong) missed[w.question_id] = (missed[w.question_id] || 0) + (w.wrong_count || 1);
   const top = Object.entries(missed).sort((a, b) => b[1] - a[1]).slice(0, 10);
   $("teacher-missed").innerHTML = top.length ? top.map(([qid, n], i) => {
     const q = QUESTIONS.find(x => x.id === qid);
@@ -741,30 +993,39 @@ function showTeacher() {
   }).join("") : "<div class='card'>目前沒有錯題紀錄。</div>";
   // 各科答對率
   const bySub = {};
-  for (const { store } of allStudentStores()) {
-    for (const r of store.records || []) {
-      bySub[r.subject] = bySub[r.subject] || { total: 0, correct: 0 };
-      bySub[r.subject].total += r.total;
-      bySub[r.subject].correct += r.correct;
-    }
+  for (const r of data.records) {
+    bySub[r.subject] = bySub[r.subject] || { total: 0, correct: 0 };
+    bySub[r.subject].total += r.total;
+    bySub[r.subject].correct += r.correct;
   }
   $("teacher-subjects").innerHTML = SUBJECTS.map(s => {
     const b = bySub[s];
     return `<div class="card">${s}：${b ? b.correct + " / " + b.total + " 題（" + Math.round(b.correct / b.total * 100) + "%）" : "尚無紀錄"}</div>`;
   }).join("");
-  show("teacher");
+}
+async function viewArchive(id) {
+  if (!id) { teacherViewingArchive = null; }
+  else {
+    const found = teacherArchives.find(a => String(a.id) === String(id));
+    if (!found) return;
+    teacherViewingArchive = found;
+  }
+  await renderTeacher();
 }
 function exitTeacher() {
   if (currentUser) renderHome(); else { buildClassGrid(); show("login"); }
 }
-function exportCSV() {
+async function exportCSV() {
+  const data = await loadTeacherData();
   const rows = [["班級", "姓名", "練習次數", "累計題數", "答對題數", "平均答對率(%)", "錯題數", "星星"]];
   for (const s of ROSTER.students) {
-    const store = getStore(s.class, s.name);
-    const total = store.records.reduce((a, r) => a + r.total, 0);
-    const correct = store.records.reduce((a, r) => a + r.correct, 0);
-    rows.push([s.class, s.name, store.records.length, total, correct,
-      total ? Math.round(correct / total * 100) : "", Object.keys(store.wrong).length, store.stars]);
+    const recs = data.records.filter(r => r.class === s.class && r.name === s.name);
+    const total = recs.reduce((a, r) => a + r.total, 0);
+    const correct = recs.reduce((a, r) => a + r.correct, 0);
+    const stars = recs.reduce((a, r) => a + starsFor(Math.round(r.correct / r.total * 100)), 0);
+    const wrongN = data.wrong.filter(w => w.class === s.class && w.name === s.name).length;
+    rows.push([s.class, s.name, recs.length, total, correct,
+      total ? Math.round(correct / total * 100) : "", wrongN, stars]);
   }
   const csv = "\ufeff" + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\r\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -775,8 +1036,121 @@ function exportCSV() {
   URL.revokeObjectURL(a.href);
 }
 
+/* ---------- 老師後台：封存／刪除（雲端） ---------- */
+function teacherPendingKey() { return "ppq_pending_teacher"; }
+function loadTeacherPending() {
+  try { return JSON.parse(localStorage.getItem(teacherPendingKey()) || "[]"); } catch (e) { return []; }
+}
+function saveTeacherPending(ops) { localStorage.setItem(teacherPendingKey(), JSON.stringify(ops)); }
+function enqueueTeacherOp(op) {
+  const ops = loadTeacherPending(); ops.push(op); saveTeacherPending(ops);
+}
+async function flushTeacherPending() {
+  if (!sb) return false;
+  const ops = loadTeacherPending();
+  let i = 0;
+  for (; i < ops.length; i++) {
+    const op = ops[i];
+    let done = false;
+    try {
+      if (op.type === "archive") done = await cloudInsertArchive(op.archive);
+      else if (op.type === "deleteAll") done = await cloudDeleteAllData();
+      else if (op.type === "deleteStudent") done = await cloudDeleteStudent(op.class, op.name);
+    } catch (e) { done = false; }
+    if (!done) break;
+  }
+  saveTeacherPending(ops.slice(i));
+  return i === ops.length;
+}
+function clearAllLocalStores() {
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k) keys.push(k); }
+  for (const k of keys) {
+    if (k.startsWith("ppq_v1_") || k.startsWith("ppq_pending_") || k.startsWith("ppq_session_")) localStorage.removeItem(k);
+  }
+}
+function downloadJSON(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+async function archiveCurrent() {
+  if (teacherViewingArchive) { alert("正在查看封存，無法再次封存。請先切回「目前成績」。"); return; }
+  const data = await loadTeacherData();
+  if (!data.records.length && !data.wrong.length) { alert("目前沒有任何練習紀錄可以封存。"); return; }
+  const exam = (QUESTIONS[0] && QUESTIONS[0].exam) || "五上期末考";
+  const label = exam + " " + todayStr();
+  if (!confirm("確定要封存這次成績嗎？\n\n封存會把目前 " + data.records.length + " 筆練習紀錄與錯題資料存成一份「" + label + "」備份，並下載一份 JSON 備份檔到你的電腦，然後清空現有紀錄，開始新的考試。\n\n封存後可以在後台的「查看封存」選單找回舊成績。")) return;
+  const typed = prompt("請輸入「確定」以確認封存並清空現有紀錄：");
+  if (!typed || typed.trim() !== "確定") { alert("已取消封存。"); return; }
+  const archive = { label, exam, records: data.records, wrong_questions: data.wrong };
+  downloadJSON("個人練習平台-封存-" + label.replace(/\s+/g, "-") + ".json", archive);
+  const online = data.source === "cloud";
+  if (online) {
+    const saved = await cloudInsertArchive(archive);
+    if (saved) await cloudDeleteAllData();
+    else { enqueueTeacherOp({ type: "archive", archive }); enqueueTeacherOp({ type: "deleteAll" }); }
+    clearAllLocalStores();
+    alert(saved ? "已封存「" + label + "」，現有紀錄已清空。" : "備份檔已下載，但雲端封存未成功，已排入待上傳；現有本機紀錄已清空，請連線後確認封存是否完成。");
+  } else {
+    enqueueTeacherOp({ type: "archive", archive });
+    enqueueTeacherOp({ type: "deleteAll" });
+    clearAllLocalStores();
+    alert("備份檔已下載。目前連不上雲端，封存與清空已排入待處理，連線恢復後會自動上傳封存並清空雲端紀錄；本機紀錄已先清空。");
+  }
+  teacherArchives = [];
+  teacherViewingArchive = null;
+  await renderTeacher();
+}
+async function deleteAllData() {
+  if (teacherViewingArchive) { alert("正在查看封存，無法刪除。請先切回「目前成績」。"); return; }
+  if (!confirm("確定要刪除全部練習紀錄與錯題嗎？\n\n這個動作會清空所有學生的成績與錯題，無法復原。建議先按「封存這次成績」備份。")) return;
+  const online = await cloudPing();
+  if (online) {
+    await flushTeacherPending();
+    await cloudDeleteAllData();
+  } else {
+    enqueueTeacherOp({ type: "deleteAll" });
+  }
+  clearAllLocalStores();
+  alert(online ? "已刪除全部練習紀錄與錯題。" : "目前連不上雲端，已清空本機紀錄並排入待刪除，連線恢復後會同步刪除雲端資料。");
+  teacherViewingArchive = null;
+  await renderTeacher();
+}
+async function deleteStudentData(cls, name) {
+  if (teacherViewingArchive) { alert("正在查看封存，無法刪除。請先切回「目前成績」。"); return; }
+  if (!confirm("確定要刪除 " + cls + "班 " + name + " 的全部練習紀錄與錯題嗎？無法復原，建議先封存。")) return;
+  const online = await cloudPing();
+  if (online) {
+    await flushTeacherPending();
+    await cloudDeleteStudent(cls, name);
+  } else {
+    enqueueTeacherOp({ type: "deleteStudent", class: cls, name });
+  }
+  localStorage.removeItem(storeKey(cls, name));
+  localStorage.removeItem(pendingKey(cls, name));
+  alert("已刪除 " + cls + "班 " + name + " 的練習紀錄與錯題。");
+  await renderTeacher();
+}
+
 /* ---------- 啟動 ---------- */
 $("btn-sound").textContent = soundOn ? "🔊" : "🔇";
 applyFont();
 buildClassGrid();
-if (currentUser) renderHome(); else show("login");
+$("teacher-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-del-student]");
+  if (!btn) return;
+  const [cls, name] = btn.getAttribute("data-del-student").split("|");
+  deleteStudentData(cls, name);
+});
+if (currentUser) {
+  renderHome();
+  // 背景與雲端同步，同步完再重畫一次首頁（不卡住登入）
+  syncStudentOnLogin(currentUser.class, currentUser.name).then(() => { if (currentUser) renderHome(); }).catch(() => {});
+} else show("login");
+/* 測試／除錯出口（不影響功能） */
+window.__ppq = { get cloudStatus() { return cloudStatus; }, get sb() { return sb; },
+  syncStudentOnLogin, cloudPing, loadTeacherData, cloudLoadAll, cloudLoadArchives };
