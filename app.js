@@ -5,9 +5,24 @@
 const QUESTIONS = window.QUESTIONS || [];
 const ROSTER = window.ROSTER || { classes: [], students: [] };
 const SUBJECTS = ["國語", "數學", "自然", "社會"];
-const VERSIONS_BY_SUBJECT = {};
+/* 題型分組：type === "truefalse" 為是非題，其餘（choice / multi_choice / ordering）皆為選擇題 */
+const QTYPE_LABEL = { choice: "選擇題", truefalse: "是非題" };
+function qTypeGroup(q) { return q.type === "truefalse" ? "truefalse" : "choice"; }
+/* 練習模式：單純選擇題／單純是非題／是非選擇都要（混合，各出一半） */
+const QMODE_LABEL = { choice: "單純選擇題", truefalse: "單純是非題", mixed: "是非選擇都要" };
+const TYPES_BY_SUBJECT = {};
 for (const q of QUESTIONS) {
-  (VERSIONS_BY_SUBJECT[q.subject] = VERSIONS_BY_SUBJECT[q.subject] || new Set()).add(q.version);
+  (TYPES_BY_SUBJECT[q.subject] = TYPES_BY_SUBJECT[q.subject] || new Set()).add(qTypeGroup(q));
+}
+/* 練習標籤：科目・模式（舊版 session 沒有 qmode 時，改用該版本名稱顯示） */
+function sessionLabel(s) {
+  const t = s.qmode ? QMODE_LABEL[s.qmode] : (s.qtype ? QMODE_LABEL[s.qtype] : (s.version || ""));
+  return s.subject + (t ? "・" + t : "");
+}
+/* 成績紀錄標籤：科目・模式（舊版紀錄沒有 qmode 時，改用該版本名稱顯示） */
+function recordLabel(r) {
+  const t = r.qmode ? QMODE_LABEL[r.qmode] : (r.qtype ? QMODE_LABEL[r.qtype] : (r.version || ""));
+  return r.subject + (t ? "・" + t : "");
 }
 const COUNTS = [5, 10, 15, 20, 30];
 
@@ -167,7 +182,7 @@ function renderHome() {
   const saved = loadSession();
   if (saved && saved.qids && saved.qids.length) {
     $("resume-box").classList.remove("hidden");
-    $("resume-info").textContent = saved.subject + "・" + saved.version + "・共 " + saved.qids.length + " 題，已做到第 " + (saved.index + 1) + " 題";
+    $("resume-info").textContent = sessionLabel(saved) + "・共 " + saved.qids.length + " 題，已做到第 " + (saved.index + 1) + " 題";
   } else {
     $("resume-box").classList.add("hidden");
   }
@@ -175,10 +190,10 @@ function renderHome() {
 }
 function goHome() { stopTimer(); renderHome(); }
 
-/* ---------- 選科／版本／題數 ---------- */
-let setupSubject = "", setupVersion = "", setupCount = 10;
+/* ---------- 選科／題型／題數 ---------- */
+let setupSubject = "", setupQmode = "", setupCount = 10;
 function showSetup() {
-  setupSubject = ""; setupVersion = ""; setupCount = 10;
+  setupSubject = ""; setupQmode = ""; setupCount = 10;
   const grid = $("subject-grid");
   grid.innerHTML = "";
   for (const sub of SUBJECTS) {
@@ -186,7 +201,7 @@ function showSetup() {
     const b = document.createElement("button");
     b.className = "subject-btn sub-" + sub;
     b.innerHTML = escapeHtml(sub) + "<br><span style='font-size:.75em;font-weight:400'>" + n + " 題</span>";
-    b.onclick = () => { setupSubject = sub; setupVersion = ""; sClick(); renderSetup(); };
+    b.onclick = () => { setupSubject = sub; setupQmode = ""; sClick(); renderSetup(); };
     grid.appendChild(b);
   }
   renderSetup();
@@ -196,17 +211,23 @@ function renderSetup() {
   document.querySelectorAll(".subject-btn").forEach(b => {
     b.classList.toggle("selected", b.textContent.includes(setupSubject) && setupSubject !== "");
   });
-  const vlist = $("version-list");
+  const vlist = $("type-list");
   vlist.innerHTML = "";
   if (!setupSubject) { vlist.innerHTML = "<p class='muted'>請先選科目</p>"; }
   else {
-    const versions = [...(VERSIONS_BY_SUBJECT[setupSubject] || [])];
-    for (const v of versions) {
-      const n = QUESTIONS.filter(q => q.subject === setupSubject && q.version === v).length;
+    const hasChoice = (TYPES_BY_SUBJECT[setupSubject] || new Set()).has("choice");
+    const hasTf = (TYPES_BY_SUBJECT[setupSubject] || new Set()).has("truefalse");
+    const choiceN = QUESTIONS.filter(q => q.subject === setupSubject && qTypeGroup(q) === "choice").length;
+    const tfN = QUESTIONS.filter(q => q.subject === setupSubject && qTypeGroup(q) === "truefalse").length;
+    const modes = [];
+    if (hasChoice) modes.push({ mode: "choice", label: QMODE_LABEL.choice, count: choiceN + " 題" });
+    if (hasTf) modes.push({ mode: "truefalse", label: QMODE_LABEL.truefalse, count: tfN + " 題" });
+    if (hasChoice && hasTf) modes.push({ mode: "mixed", label: QMODE_LABEL.mixed, count: "選擇題 " + choiceN + "／是非題 " + tfN });
+    for (const m of modes) {
       const b = document.createElement("button");
-      b.className = "version-btn" + (setupVersion === v ? " selected" : "");
-      b.innerHTML = escapeHtml(v) + "<span class='v-count'>" + n + " 題</span>";
-      b.onclick = () => { setupVersion = v; sClick(); renderSetup(); };
+      b.className = "version-btn" + (setupQmode === m.mode ? " selected" : "");
+      b.innerHTML = escapeHtml(m.label) + "<span class='v-count'>" + escapeHtml(m.count) + "</span>";
+      b.onclick = () => { setupQmode = m.mode; sClick(); renderSetup(); };
       vlist.appendChild(b);
     }
   }
@@ -219,38 +240,58 @@ function renderSetup() {
     b.onclick = () => { setupCount = c; sClick(); renderSetup(); };
     cgrid.appendChild(b);
   }
-  const pool = setupVersion ? QUESTIONS.filter(q => q.subject === setupSubject && q.version === setupVersion) : [];
-  $("setup-note").textContent = setupVersion
-    ? "這個版本共有 " + pool.length + " 題。系統會優先出你沒練過的題目，並混入約 25% 的錯題複習。"
+  const pool = setupQmode ? QUESTIONS.filter(q => q.subject === setupSubject && (setupQmode === "mixed" ? true : qTypeGroup(q) === setupQmode)) : [];
+  $("setup-note").textContent = setupQmode
+    ? "這個模式共有 " + pool.length + " 題（不同版本混合出題）。系統會優先出你沒練過的題目，並混入約 25% 的錯題複習。"
     : "";
-  $("btn-start").disabled = !setupVersion;
+  $("btn-start").disabled = !setupQmode;
 }
 
 /* ---------- 練習 ---------- */
-let session = null; // {mode, subject, version, qids, answers, index, elapsed, startTs}
+let session = null; // {mode, subject, qmode, qids, answers, index, elapsed, startTs}
 let timerId = null;
 
-function buildSet(subject, version, count) {
-  const store = getStore(currentUser.class, currentUser.name);
-  const pool = QUESTIONS.filter(q => q.subject === subject && q.version === version);
+/* 從題庫池取 count 題：優先取未練過的題，每份額內混入約 25% 錯題，不夠再補已練過的題 */
+function takeFromPool(pool, store, count) {
   const wrongQs = [], newQs = [], oldQs = [];
   for (const q of pool) {
     if (store.wrong[q.id]) wrongQs.push(q);
     else if (!store.practiced[q.id]) newQs.push(q);
     else oldQs.push(q);
   }
-  shuffle(wrongQs); shuffle(newQs); shuffle(oldQs);
-  const wrongTake = Math.min(wrongQs.length, Math.round(count * 0.25));
-  const take = wrongQs.slice(0, wrongTake);
-  take.push(...newQs.slice(0, count - take.length));
-  if (take.length < count) take.push(...oldQs.slice(0, count - take.length));
-  return shuffle(take).map(q => q.id);
+  // 注意：shuffle() 回傳打散後的新陣列，不會改動原陣列，一定要用回傳值
+  const wrongShuffled = shuffle(wrongQs), newShuffled = shuffle(newQs), oldShuffled = shuffle(oldQs);
+  const wrongTake = Math.min(wrongShuffled.length, Math.round(count * 0.25));
+  const take = wrongShuffled.slice(0, wrongTake);
+  take.push(...newShuffled.slice(0, count - take.length));
+  if (take.length < count) take.push(...oldShuffled.slice(0, count - take.length));
+  return take;
+}
+function buildSet(subject, mode, count) {
+  const store = getStore(currentUser.class, currentUser.name);
+  if (mode === "mixed") {
+    // 混合模式：選擇題與是非題各出一半，奇數時選擇題多一題（5→3+2，15→8+7）
+    const choiceCount = Math.ceil(count / 2);
+    const tfCount = count - choiceCount;
+    const choicePool = QUESTIONS.filter(q => q.subject === subject && qTypeGroup(q) === "choice");
+    const tfPool = QUESTIONS.filter(q => q.subject === subject && qTypeGroup(q) === "truefalse");
+    const take = takeFromPool(choicePool, store, choiceCount);
+    take.push(...takeFromPool(tfPool, store, tfCount));
+    if (take.length < count) {
+      const taken = new Set(take.map(q => q.id));
+      const rest = QUESTIONS.filter(q => q.subject === subject && !taken.has(q.id));
+      take.push(...takeFromPool(rest, store, count - take.length));
+    }
+    return shuffle(take).map(q => q.id);
+  }
+  const pool = QUESTIONS.filter(q => q.subject === subject && qTypeGroup(q) === mode);
+  return shuffle(takeFromPool(pool, store, count)).map(q => q.id);
 }
 function startPractice() {
-  if (!setupVersion) return;
-  const qids = buildSet(setupSubject, setupVersion, setupCount);
-  if (!qids.length) { alert("這個版本沒有題目"); return; }
-  session = { mode: "practice", subject: setupSubject, version: setupVersion,
+  if (!setupQmode) return;
+  const qids = buildSet(setupSubject, setupQmode, setupCount);
+  if (!qids.length) { alert("這個模式沒有題目"); return; }
+  session = { mode: "practice", subject: setupSubject, qmode: setupQmode,
     qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
@@ -264,7 +305,7 @@ function startWrongPractice() {
   if (!ids.length) { alert("錯題本是空的，先去練習吧！"); return; }
   const qids = ids.slice(0, 20);
   const first = QUESTIONS.find(q => q.id === qids[0]);
-  session = { mode: "wrong", subject: first ? first.subject : "", version: first ? first.version : "",
+  session = { mode: "wrong", subject: first ? first.subject : "", qmode: first ? qTypeGroup(first) : "",
     qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
@@ -302,13 +343,20 @@ function resumeSession() {
   sClick();
 }
 function discardSession() { clearSession(); renderHome(); }
+/* 取出 session 的練習模式（舊版 session 沒有 qmode 時，從第一題推算） */
+function sessionQmode(s) {
+  if (s.qmode) return s.qmode;
+  if (s.qtype) return s.qtype;
+  const first = s.qids && s.qids.length ? QUESTIONS.find(q => q.id === s.qids[0]) : null;
+  return first ? qTypeGroup(first) : "choice";
+}
 function restartSession() {
   if (!session) return;
   if (!confirm("要重新開始這份練習嗎？目前的作答會清除。")) return;
-  const mode = session.mode, subject = session.subject, version = session.version;
+  const mode = session.mode, subject = session.subject, qmode = sessionQmode(session);
   if (mode === "wrong") { startWrongPractice(); return; }
-  const qids = buildSet(subject, version, session.qids.length);
-  session = { mode, subject, version, qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
+  const qids = buildSet(subject, qmode, session.qids.length);
+  session = { mode, subject, qmode, qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   renderQuestion();
   startTimer();
@@ -391,7 +439,7 @@ function renderQuestion() {
   const tag = $("q-subject");
   tag.textContent = q.subject;
   tag.className = "tag sub-" + q.subject;
-  $("q-version").textContent = q.version + " · " + q.exam;
+  $("q-version").textContent = QTYPE_LABEL[qTypeGroup(q)] + " · " + q.exam;
   $("q-stem").innerHTML = renderRich(q.stem, q);
   const box = $("q-options");
   box.innerHTML = "";
@@ -528,7 +576,7 @@ function finishSession() {
   store.stars += stars;
   store.bestStreak = Math.max(store.bestStreak, bestRun);
   const newBadges = [];
-  store.records.push({ date: todayStr(), subject: session.subject, version: session.version,
+  store.records.push({ date: todayStr(), subject: session.subject, qmode: session.qmode,
     total: session.qids.length, correct, seconds: session.elapsed, mode: session.mode });
   if (store.records.length === 1 && awardBadge(store, "first")) newBadges.push("first");
   if (pct === 100 && awardBadge(store, "perfect")) newBadges.push("perfect");
@@ -538,7 +586,7 @@ function finishSession() {
   if (store.stars >= 100 && awardBadge(store, "star100")) newBadges.push("star100");
   saveStore(currentUser.class, currentUser.name, store);
   clearSession();
-  const modeLabel = session.mode === "wrong" ? "錯題複習" : session.subject + "・" + session.version;
+  const modeLabel = session.mode === "wrong" ? "錯題複習" : sessionLabel(session);
   session = null;
   if (pct >= 90) sCorrect(); else if (pct >= 50) { beep(660, 0.15); } else sWrong();
   // 成績畫面
@@ -645,7 +693,7 @@ function showMyReport() {
       return b ? `<div>${s}：${b.correct} / ${b.total} 題（${Math.round(b.correct / b.total * 100)}%）</div>` : `<div>${s}：尚未練習</div>`;
     }).join("") + `</div>`;
     html += `<div class="card"><h3 style="margin-top:0">最近 10 次練習</h3>` + store.records.slice(-10).reverse().map(r =>
-      `<div>${r.date} · ${escapeHtml(r.subject)} ${escapeHtml(r.version)} · ${r.correct}/${r.total} 題（${Math.round(r.correct / r.total * 100)}%）· ${fmtTime(r.seconds)}</div>`).join("") + `</div>`;
+      `<div>${r.date} · ${escapeHtml(recordLabel(r))} · ${r.correct}/${r.total} 題（${Math.round(r.correct / r.total * 100)}%）· ${fmtTime(r.seconds)}</div>`).join("") + `</div>`;
     box.innerHTML = html;
   }
   show("report");
