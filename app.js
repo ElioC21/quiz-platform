@@ -194,7 +194,8 @@ async function syncStudentOnLogin(cls, name) {
     store.records = cloud.records.map(localRecordFromCloud);
     store.wrong = {};
     for (const w of cloud.wrong) {
-      store.wrong[w.question_id] = { streak: w.streak || 0, wrongCount: w.wrong_count || 0 };
+      store.wrong[w.question_id] = { streak: w.streak || 0, wrongCount: w.wrong_count || 0,
+        updatedAt: w.updated_at ? Date.parse(w.updated_at) : Date.now() };
       store.practiced[w.question_id] = 1;
     }
     store.stars = store.records.reduce((a, r) => a + starsFor(Math.round(r.correct / r.total * 100)), 0);
@@ -206,6 +207,346 @@ async function syncStudentOnLogin(cls, name) {
   } catch (e) { /* 同步失敗時安靜退回本機資料 */ }
 }
 
+/* ---------- 版本 ---------- */
+const APP_VERSION = "v1.2.0";
+const APP_VERSION_DATE = "2026-12-10";
+
+/* ---------- 文案設定（settings 表；雲端優先、本機快取、預設值兜底） ---------- */
+const SETTINGS_DEFAULTS = {
+  welcome_text: "各位同學好~\n這個網頁是老師自己製作的題庫練習平台，鼓勵大家在家時可以自主練習。\n這一切都是自己主動練習，不會有任何的比較、輸贏。\n同學們如果打開這個頁面，不管練習5題還是30題，都請認真對待。",
+  exam_date: "2027-01-12",
+  copy_home_empty: "還沒開始練習，選一科來挑戰吧！",
+  copy_wrong_reminder: "你有幾題錯題放了幾天了，要不要回來再練一次？慢慢來就好，練會了就好。",
+  copy_wrong_empty: "🎉 錯題本是空的！目前沒有錯題，太厲害了！",
+  copy_result_90: "太棒了！你是小小學霸！",
+  copy_result_70: "做得很好！繼續加油！",
+  copy_result_50: "不錯喔！再練一下會更好！",
+  copy_result_low: "別灰心，多練幾次就會進步！",
+  copy_parent_note: "今天練了 {total} 題，答對 {correct} 題，答對率 {pct}%，孩子很努力，慢慢進步中，辛苦了！",
+  copy_report_thanks: "謝謝你告訴老師！老師會看一看。",
+  copy_countdown: "距離期末考還有 {days} 天",
+  copy_new_version: "有新版本，請重新整理頁面",
+  copy_pin_wrong: "密碼不正確，請再試一次",
+  copy_pin_locked: "試太多次了，請等 10 分鐘後再試一次",
+  copy_seed_next: "再練 {n} 題，就能長大了！",
+};
+let SETTINGS = { ...SETTINGS_DEFAULTS };
+let settingsLoaded = false;
+function loadSettingsCache() {
+  try {
+    const raw = localStorage.getItem("ppq_settings_cache");
+    if (raw) SETTINGS = { ...SETTINGS_DEFAULTS, ...JSON.parse(raw) };
+  } catch (e) {}
+}
+function saveSettingsCache() {
+  try { localStorage.setItem("ppq_settings_cache", JSON.stringify(SETTINGS)); } catch (e) {}
+}
+async function loadSettings() {
+  loadSettingsCache();
+  if (!sb) { settingsLoaded = true; return SETTINGS; }
+  try {
+    const { data, error } = await cloudTimeout(sb.from("settings").select("key,value"), 8000);
+    if (!error && data) {
+      const map = {};
+      for (const row of data) map[row.key] = row.value;
+      SETTINGS = { ...SETTINGS_DEFAULTS, ...map };
+      saveSettingsCache();
+    }
+  } catch (e) { /* 讀不到就用快取或預設值 */ }
+  settingsLoaded = true;
+  return SETTINGS;
+}
+function getSetting(key) { return SETTINGS[key] !== undefined ? SETTINGS[key] : SETTINGS_DEFAULTS[key]; }
+async function saveSetting(key, value) {
+  SETTINGS[key] = value;
+  saveSettingsCache();
+  if (!sb) return false;
+  try {
+    const { error } = await cloudTimeout(
+      sb.from("settings").upsert({ key, value: String(value), updated_at: new Date().toISOString() }, { onConflict: "key" }), 8000);
+    return !error;
+  } catch (e) { return false; }
+}
+
+/* ---------- 老師登入驗證（Supabase Auth，email＋密碼） ---------- */
+let teacherUser = null; // supabase auth user 物件；null = 未登入
+async function initTeacherAuth() {
+  if (!sb || !sb.auth) return;
+  try {
+    const { data } = await sb.auth.getSession();
+    teacherUser = (data && data.session) ? data.session.user : null;
+    sb.auth.onAuthStateChange((_event, session) => {
+      teacherUser = session ? session.user : null;
+    });
+  } catch (e) { teacherUser = null; }
+}
+function teacherAuthed() { return !!teacherUser; }
+/* 暴力防護：本機連續錯 5 次鎖定 10 分鐘（擋一般亂試；真正防護靠 Supabase Auth 內建機制） */
+function loadAuthFail() {
+  try { return JSON.parse(localStorage.getItem("ppq_auth_fail") || '{"fails":0,"lockUntil":0}'); }
+  catch (e) { return { fails: 0, lockUntil: 0 }; }
+}
+function saveAuthFail(s) { localStorage.setItem("ppq_auth_fail", JSON.stringify(s)); }
+function authLockRemainingMs() {
+  const s = loadAuthFail();
+  if (s.lockUntil && Date.now() < s.lockUntil) return s.lockUntil - Date.now();
+  return 0;
+}
+function recordAuthFail() {
+  const s = loadAuthFail();
+  s.fails = (s.fails || 0) + 1;
+  if (s.fails >= 5) { s.lockUntil = Date.now() + 10 * 60 * 1000; s.fails = 0; }
+  saveAuthFail(s);
+}
+function resetAuthFail() { saveAuthFail({ fails: 0, lockUntil: 0 }); }
+function showTeacherGate() {
+  stopTimer();
+  if (teacherAuthed()) { showTeacher(); return; }
+  $("teacher-auth-error").textContent = "";
+  $("teacher-email").value = "";
+  $("teacher-password").value = "";
+  const lockMs = authLockRemainingMs();
+  if (lockMs > 0) {
+    $("teacher-auth-error").textContent = getSetting("copy_pin_locked") + "（還剩約 " + Math.ceil(lockMs / 60000) + " 分鐘）";
+  }
+  show("teacherauth");
+}
+async function doTeacherLogin() {
+  const err = $("teacher-auth-error");
+  const lockMs = authLockRemainingMs();
+  if (lockMs > 0) { err.textContent = getSetting("copy_pin_locked") + "（還剩約 " + Math.ceil(lockMs / 60000) + " 分鐘）"; return; }
+  const email = $("teacher-email").value.trim();
+  const password = $("teacher-password").value;
+  if (!email || !password) { err.textContent = "請輸入 email 和密碼"; return; }
+  if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再登入"; return; }
+  err.textContent = "登入中…";
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) {
+    recordAuthFail();
+    await new Promise(r => setTimeout(r, 1000)); // 答錯加 1 秒延遲
+    const left = 5 - (loadAuthFail().fails || 0);
+    err.textContent = getSetting("copy_pin_wrong")
+      + (authLockRemainingMs() > 0 ? "。" + getSetting("copy_pin_locked")
+        : (left > 0 ? "（還可以再試 " + left + " 次）" : ""));
+    sWrong();
+    return;
+  }
+  resetAuthFail();
+  teacherUser = data.user;
+  err.textContent = "";
+  sCorrect();
+  await showTeacher();
+}
+async function doTeacherSignup() {
+  const err = $("teacher-auth-error");
+  const email = $("teacher-email").value.trim();
+  const password = $("teacher-password").value;
+  if (!email || !password) { err.textContent = "請輸入 email 和密碼"; return; }
+  if (password.length < 6) { err.textContent = "密碼至少要 6 個字"; return; }
+  if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再註冊"; return; }
+  err.textContent = "註冊中…";
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) { err.textContent = "註冊失敗：" + (error.message || "請再試一次"); return; }
+  err.textContent = "";
+  if (data && data.session) {
+    teacherUser = data.session.user;
+    sCorrect();
+    await showTeacher();
+    return;
+  }
+  alert("註冊成功！確認信已經寄到 " + email + "，請收信點連結開通，再回來登入。");
+}
+async function doTeacherForgot() {
+  const err = $("teacher-auth-error");
+  const email = $("teacher-email").value.trim();
+  if (!email) { err.textContent = "請先輸入 email，才能寄重設密碼的信"; return; }
+  if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再試"; return; }
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin });
+  if (error) { err.textContent = "寄信失敗：" + (error.message || "請再試一次"); return; }
+  alert("重設密碼的信已經寄到 " + email + "，請收信照著做。");
+}
+async function doTeacherLogout() {
+  try { if (sb && sb.auth) await sb.auth.signOut(); } catch (e) {}
+  teacherUser = null;
+  buildClassGrid();
+  show("login");
+}
+
+/* ---------- 迎賓圖卡 ---------- */
+let welcomeShownThisSession = false;
+function examCountdownText() {
+  const d = (getSetting("exam_date") || "").trim();
+  if (!d) return "";
+  const target = new Date(d + "T00:00:00");
+  if (isNaN(target.getTime())) return "";
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((target - today) / 86400000);
+  if (days < 0) return "";
+  return getSetting("copy_countdown").replace("{days}", String(days));
+}
+function showWelcome() {
+  if (welcomeShownThisSession) return;
+  welcomeShownThisSession = true;
+  $("welcome-text").textContent = getSetting("welcome_text");
+  const cd = examCountdownText();
+  const cdEl = $("welcome-countdown");
+  if (cd) { cdEl.textContent = "📅 " + cd; cdEl.classList.remove("hidden"); }
+  else cdEl.classList.add("hidden");
+  $("welcome-overlay").classList.remove("hidden");
+}
+function closeWelcome() { $("welcome-overlay").classList.add("hidden"); }
+function leaveSite() {
+  window.close();
+  setTimeout(() => {
+    $("welcome-overlay").classList.add("hidden");
+    $("goodbye").classList.remove("hidden");
+  }, 400);
+}
+
+/* ---------- 種子成長（每階段考試一顆種子，依該考試累計練題數成長） ---------- */
+const SEED_STAGES = [
+  { min: 0, icon: "🌱", name: "種子" },
+  { min: 10, icon: "🌿", name: "發芽了" },
+  { min: 30, icon: "🪴", name: "小樹苗" },
+  { min: 60, icon: "🌳", name: "大樹" },
+  { min: 100, icon: "🌸", name: "開花了" },
+];
+function seedInfo(totalQ) {
+  let cur = SEED_STAGES[0], next = null;
+  for (let i = 0; i < SEED_STAGES.length; i++) {
+    if (totalQ >= SEED_STAGES[i].min) { cur = SEED_STAGES[i]; next = SEED_STAGES[i + 1] || null; }
+  }
+  const progress = next ? Math.min(100, Math.round((totalQ - cur.min) / (next.min - cur.min) * 100)) : 100;
+  return { icon: cur.icon, name: cur.name, next, progress, totalQ };
+}
+function renderSeed(store) {
+  const totalQ = (store.records || []).reduce((a, r) => a + r.total, 0);
+  const info = seedInfo(totalQ);
+  $("seed-icon").textContent = info.icon;
+  $("seed-name").textContent = "我的種子：" + info.name;
+  $("seed-text").textContent = "這次考試你已經練了 " + totalQ + " 題"
+    + (info.next ? "，" + getSetting("copy_seed_next").replace("{n}", String(info.next.min - totalQ)) : "，開花了，好厲害！");
+  $("seed-fill").style.width = info.progress + "%";
+}
+
+/* ---------- 選項順序隨機（單選／複選每次打亂，是非與排序不打亂） ---------- */
+const OPT_SYMS = ["①", "②", "③", "④"];
+const OPT_MARKS = ["▲", "◆", "●", "■"];
+function buildOptOrder(qids) {
+  const order = {};
+  for (const qid of qids) {
+    const q = QUESTIONS.find(x => x.id === qid);
+    if (!q) continue;
+    const kind = qKind(q);
+    if (kind === "choice" || kind === "multi") order[qid] = shuffle(q.options.map((_, i) => i));
+  }
+  return order;
+}
+function displayOrderFor(q) {
+  if (!session) return null;
+  if (!session.optOrder) session.optOrder = {};
+  if (!session.optOrder[q.id]) {
+    const kind = qKind(q);
+    session.optOrder[q.id] = (kind === "choice" || kind === "multi") ? shuffle(q.options.map((_, i) => i)) : null;
+  }
+  return session.optOrder[q.id];
+}
+/* 顯示用的編號換回題庫原本的編號（計分與錯題都用原本的編號） */
+function toOriginalAnswer(q, ans, order) {
+  if (!order) return ans;
+  const kind = qKind(q);
+  if (kind === "choice") {
+    const di = OPT_SYMS.indexOf(ans);
+    return di < 0 ? ans : OPT_SYMS[order[di]];
+  }
+  if (kind === "multi") {
+    if (!Array.isArray(ans)) return ans;
+    return ans.map(sym => { const di = OPT_SYMS.indexOf(sym); return di < 0 ? sym : OPT_SYMS[order[di]]; });
+  }
+  return ans;
+}
+
+/* ---------- 回報功能 ---------- */
+let reportQid = "";
+function openReport(qid) {
+  reportQid = qid || "";
+  $("report-qid").textContent = qid ? ("題目編號：" + qid) : "（整份練習）";
+  $("report-type").value = "web";
+  $("report-msg").value = "";
+  $("report-modal").classList.remove("hidden");
+}
+function closeReport() { $("report-modal").classList.add("hidden"); }
+function loadReportQueue() {
+  try { return JSON.parse(localStorage.getItem("ppq_pending_reports") || "[]"); } catch (e) { return []; }
+}
+function saveReportQueue(q) { localStorage.setItem("ppq_pending_reports", JSON.stringify(q)); }
+async function submitReport() {
+  const type = $("report-type").value;
+  const msg = $("report-msg").value.trim();
+  if (!msg) { alert("請寫一句話告訴老師發生什麼事"); return; }
+  const row = { id: newUuid(), class: currentUser.class, name: currentUser.name, type,
+    question_id: reportQid || null, message: msg, created_at: new Date().toISOString() };
+  let ok = false;
+  if (sb) {
+    try {
+      const { error } = await cloudTimeout(sb.from("reports").insert(row), 8000);
+      ok = !error;
+    } catch (e) { ok = false; }
+  }
+  if (!ok) {
+    const q = loadReportQueue(); q.push(row); saveReportQueue(q);
+  }
+  closeReport();
+  alert(getSetting("copy_report_thanks"));
+}
+async function flushReports() {
+  if (!sb) return;
+  const q = loadReportQueue();
+  if (!q.length) return;
+  const rest = [];
+  for (const row of q) {
+    try {
+      const { error } = await cloudTimeout(sb.from("reports").insert(row), 8000);
+      if (error) rest.push(row);
+    } catch (e) { rest.push(row); }
+  }
+  saveReportQueue(rest);
+}
+async function cloudLoadReports() {
+  if (!sb) return null;
+  try {
+    const { data, error } = await cloudTimeout(sb.from("reports").select("*").order("created_at", { ascending: false }), 8000);
+    if (error) return null;
+    return data || [];
+  } catch (e) { return null; }
+}
+function loadHandledReports() {
+  try { return JSON.parse(localStorage.getItem("ppq_reports_handled") || "[]"); } catch (e) { return []; }
+}
+function markReportHandled(id) {
+  const list = loadHandledReports();
+  if (!list.includes(id)) list.push(id);
+  localStorage.setItem("ppq_reports_handled", JSON.stringify(list));
+  renderTeacherReports();
+}
+
+/* ---------- 版本號與新版提醒 ---------- */
+let versionNotified = false;
+function applyVersionLabels() {
+  document.querySelectorAll(".version-label").forEach(el => { el.textContent = APP_VERSION + "（" + APP_VERSION_DATE + "）"; });
+}
+async function checkVersion() {
+  try {
+    const res = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.version && data.version !== APP_VERSION && !versionNotified) {
+      versionNotified = true;
+      $("version-modal").classList.remove("hidden");
+    }
+  } catch (e) { /* 檢查不到就安靜跳過 */ }
+}
+function dismissVersionModal() { $("version-modal").classList.add("hidden"); }
 
 /* ---------- 工具 ---------- */
 const $ = (id) => document.getElementById(id);
@@ -291,15 +632,46 @@ try {
 } catch (e) {}
 
 /* ---------- 畫面切換 ---------- */
-const SCREENS = ["login", "home", "setup", "practice", "result", "wrong", "report", "teacher"];
+const SCREENS = ["login", "teacherauth", "home", "setup", "practice", "result", "wrong", "report", "teacher"];
 function show(id) {
   for (const s of SCREENS) $("screen-" + s).classList.add("hidden");
   $("screen-" + id).classList.remove("hidden");
   window.scrollTo(0, 0);
 }
 
-/* ---------- 登入 ---------- */
+/* ---------- 登入（座號感知：名冊有座號時自動變三重驗證，無座號時維持現狀） ---------- */
 let selectedClass = "";
+let selectedSeat = "";
+function hasSeats() {
+  return ROSTER.students.some(s => s.seat !== undefined && s.seat !== null && s.seat !== "");
+}
+function seatsForClass(cls) {
+  return ROSTER.students
+    .filter(s => s.class === cls && s.seat !== undefined && s.seat !== null && s.seat !== "")
+    .map(s => String(s.seat))
+    .filter((v, i, a) => a.indexOf(v) === i)
+    .sort((a, b) => Number(a) - Number(b));
+}
+function buildSeatGrid() {
+  const block = $("seat-block");
+  const grid = $("seat-grid");
+  if (!hasSeats() || !selectedClass) { block.classList.add("hidden"); grid.innerHTML = ""; selectedSeat = ""; return; }
+  const seats = seatsForClass(selectedClass);
+  if (!seats.length) { block.classList.add("hidden"); grid.innerHTML = ""; selectedSeat = ""; return; }
+  block.classList.remove("hidden");
+  grid.innerHTML = "";
+  selectedSeat = "";
+  for (const seat of seats) {
+    const b = document.createElement("button");
+    b.className = "class-btn"; b.textContent = seat + "號";
+    b.onclick = () => {
+      selectedSeat = seat; sClick();
+      grid.querySelectorAll(".class-btn").forEach(x => x.classList.remove("selected"));
+      b.classList.add("selected");
+    };
+    grid.appendChild(b);
+  }
+}
 function buildClassGrid() {
   const grid = $("class-grid");
   grid.innerHTML = "";
@@ -310,6 +682,7 @@ function buildClassGrid() {
       selectedClass = cls; sClick();
       grid.querySelectorAll(".class-btn").forEach(x => x.classList.remove("selected"));
       b.classList.add("selected");
+      buildSeatGrid();
     };
     grid.appendChild(b);
   }
@@ -318,8 +691,10 @@ async function doLogin() {
   const name = $("name-input").value.trim();
   const err = $("login-error");
   if (!selectedClass) { err.textContent = "請先選擇班級"; return; }
+  if (hasSeats() && seatsForClass(selectedClass).length && !selectedSeat) { err.textContent = "請點一下你的座號"; return; }
   if (!name) { err.textContent = "請輸入姓名"; return; }
-  const ok = ROSTER.students.some(s => s.class === selectedClass && s.name === name);
+  const ok = ROSTER.students.some(s => s.class === selectedClass && s.name === name
+    && (!hasSeats() || !seatsForClass(selectedClass).length || String(s.seat) === String(selectedSeat)));
   if (!ok) { err.textContent = "班級或姓名不正確"; sWrong(); return; }
   currentUser = { class: selectedClass, name };
   localStorage.setItem("ppq_user", JSON.stringify(currentUser));
@@ -332,7 +707,9 @@ async function doLogin() {
       new Promise(r => setTimeout(r, 12000)),
     ]);
   } catch (e) {}
+  await flushReports();
   renderHome();
+  showWelcome();
 }
 function doLogout() {
   currentUser = null;
@@ -362,7 +739,9 @@ function renderHome() {
   $("home-greeting").textContent = currentUser.class + "班 " + currentUser.name + "，你好！👋";
   const total = store.records.reduce((a, r) => a + r.total, 0);
   const correct = store.records.reduce((a, r) => a + r.correct, 0);
-  $("home-sub").textContent = total ? "你已經練習了 " + total + " 題，繼續加油！" : "還沒開始練習，選一科來挑戰吧！";
+  $("home-sub").textContent = total ? "你已經練習了 " + total + " 題，繼續加油！" : getSetting("copy_home_empty");
+  renderSeed(store);
+  maybeShowWrongReminder(store);
   $("stat-stars").textContent = "⭐ " + store.stars;
   $("stat-practices").textContent = store.records.length;
   $("stat-accuracy").textContent = total ? Math.round(correct / total * 100) + "%" : "—";
@@ -380,6 +759,19 @@ function renderHome() {
     $("resume-box").classList.add("hidden");
   }
   show("home");
+}
+/* 錯題複習提醒：有錯題放超過 3 天沒複習，登入後溫和提醒一次 */
+let wrongReminderShown = false;
+function maybeShowWrongReminder(store) {
+  if (wrongReminderShown) return;
+  const now = Date.now();
+  const stale = Object.values(store.wrong || {}).filter(w =>
+    (w.streak || 0) < 2 && w.updatedAt && (now - w.updatedAt) > 3 * 24 * 3600 * 1000);
+  if (!stale.length) return;
+  wrongReminderShown = true;
+  const el = $("wrong-reminder");
+  el.innerHTML = "💡 " + escapeHtml(getSetting("copy_wrong_reminder")) + "（目前有 " + stale.length + " 題放超過 3 天了）";
+  el.classList.remove("hidden");
 }
 function goHome() { stopTimer(); renderHome(); }
 
@@ -485,7 +877,7 @@ function startPractice() {
   const qids = buildSet(setupSubject, setupQmode, setupCount);
   if (!qids.length) { alert("這個模式沒有題目"); return; }
   session = { mode: "practice", subject: setupSubject, qmode: setupQmode,
-    qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
+    qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
   renderQuestion();
@@ -499,7 +891,7 @@ function startWrongPractice() {
   const qids = ids.slice(0, 20);
   const first = QUESTIONS.find(q => q.id === qids[0]);
   session = { mode: "wrong", subject: first ? first.subject : "", qmode: first ? qTypeGroup(first) : "",
-    qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
+    qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
   renderQuestion();
@@ -579,6 +971,23 @@ function isAnswered(q, ans) {
   if (Array.isArray(ans)) return ans.length > 0 && ans.every(x => x !== undefined && x !== null && x !== "");
   return ans !== "";
 }
+/* 是否「完整」作答（排序題要排完、雙小題兩題都要選），供「已答 n／總題數」計數用 */
+function isFullyAnswered(q, ans) {
+  if (!isAnswered(q, ans)) return false;
+  const kind = qKind(q);
+  if (kind === "ordering") return Array.isArray(ans) && ans.length === q.options.length;
+  if (kind === "double") return Array.isArray(ans) && ans.length === 2 && ans[0] && ans[1];
+  return true;
+}
+function answeredCount() {
+  if (!session) return 0;
+  let n = 0;
+  for (const qid of session.qids) {
+    const q = QUESTIONS.find(x => x.id === qid);
+    if (q && isFullyAnswered(q, session.answers[qid])) n++;
+  }
+  return n;
+}
 function checkAnswer(q, ans) {
   if (Array.isArray(q.answer)) {
     if (!Array.isArray(ans) || ans.length !== q.answer.length) return false;
@@ -593,22 +1002,33 @@ function checkAnswer(q, ans) {
   }
   return ans === q.answer;
 }
-/* 把 [圖] 換成圖片（依序取用 image_refs） */
-function imgTag(ref) {
-  return ref ? `<img src="${escapeHtml(ref)}" alt="題目圖片" onclick="openLightbox('${escapeHtml(ref)}')" loading="lazy">` : "";
+/* 把 [圖] 換成圖片（依序取用 image_refs）
+   zoom=true：題幹圖片，點按放大；zoom=false：選項圖片，點按不放大（點按冒泡到選項按鈕去選答案） */
+/* 圖片尺寸分流：小圖行內嵌回句子，大圖（寬 ≥220 或高 ≥140）改區塊顯示、限高，點按放大看原圖 */
+function sizeImg(img) {
+  try {
+    if (img.naturalWidth >= 220 || img.naturalHeight >= 140) img.classList.add("big");
+  } catch (e) {}
+}
+function imgTag(ref, zoom) {
+  if (!ref) return "";
+  const src = escapeHtml(ref);
+  return zoom
+    ? `<img src="${src}" alt="題目圖片" onload="sizeImg(this)" onclick="event.stopPropagation();openLightbox('${src}')" loading="lazy">`
+    : `<img src="${src}" alt="題目圖片" onload="sizeImg(this)" loading="lazy">`;
 }
 function renderRich(text, q) {
   const refs = (q.image_refs || []).slice();
   let i = 0;
   const parts = String(text).split("[圖]");
-  return parts.map((p, idx) => escapeHtml(p) + (idx < parts.length - 1 ? imgTag(refs[i++]) : "")).join("");
+  return parts.map((p, idx) => escapeHtml(p) + (idx < parts.length - 1 ? imgTag(refs[i++], true) : "")).join("");
 }
 function renderRichOpts(options, q, startIdx) {
   const refs = (q.image_refs || []).slice();
   let i = startIdx || 0;
   return options.map(o => {
     const parts = String(o).split("[圖]");
-    return parts.map((p, idx) => escapeHtml(p) + (idx < parts.length - 1 ? imgTag(refs[i++]) : "")).join("");
+    return parts.map((p, idx) => escapeHtml(p) + (idx < parts.length - 1 ? imgTag(refs[i++], false) : "")).join("");
   });
 }
 function openLightbox(src) {
@@ -652,11 +1072,12 @@ function renderQuestion() {
   } else if (kind === "multi") {
     hint.textContent = "這是複選題，可以選一個以上，選完按「下一題」。";
     const sel = Array.isArray(ans) ? ans.slice() : [];
-    q.options.forEach((opt, i) => {
-      const sym = ["①", "②", "③", "④"][i];
+    const order = displayOrderFor(q) || q.options.map((_, i) => i);
+    order.forEach((oi, di) => {
+      const sym = OPT_SYMS[di];
       const b = document.createElement("button");
       b.className = "opt-btn" + (sel.includes(sym) ? " selected" : "");
-      b.innerHTML = richOpts[i];
+      b.innerHTML = `<span class="opt-mark mark-${di}">${OPT_MARKS[di]} ${sym}</span>` + richOpts[oi];
       b.onclick = () => {
         const cur = Array.isArray(session.answers[q.id]) ? session.answers[q.id].slice() : [];
         const at = cur.indexOf(sym);
@@ -703,17 +1124,20 @@ function renderQuestion() {
     });
   } else {
     hint.textContent = "";
-    q.options.forEach((opt, i) => {
-      const sym = ["①", "②", "③", "④"][i];
+    const order = displayOrderFor(q) || q.options.map((_, i) => i);
+    order.forEach((oi, di) => {
+      const sym = OPT_SYMS[di];
       const b = document.createElement("button");
       b.className = "opt-btn" + (ans === sym ? " selected" : "");
-      b.innerHTML = richOpts[i];
+      b.innerHTML = `<span class="opt-mark mark-${di}">${OPT_MARKS[di]} ${sym}</span>` + richOpts[oi];
       b.onclick = () => { session.answers[q.id] = sym; saveSession(); sClick(); renderQuestion(); };
       box.appendChild(b);
     });
   }
   $("btn-prev").disabled = session.index === 0;
   $("btn-next").textContent = session.index === session.qids.length - 1 ? "交卷 ✅" : "下一題 →";
+  const answeredEl = $("answered-label");
+  if (answeredEl) answeredEl.textContent = "已答 " + answeredCount() + "／" + session.qids.length + " 題";
 }
 function prevQuestion() {
   if (!session || session.index === 0) return;
@@ -749,14 +1173,17 @@ function finishSession() {
   for (const qid of session.qids) {
     const q = QUESTIONS.find(x => x.id === qid);
     const ans = session.answers[qid];
-    const ok = checkAnswer(q, ans);
+    const order = session.optOrder ? session.optOrder[qid] : null;
+    const origAns = toOriginalAnswer(q, ans, order);
+    const ok = checkAnswer(q, origAns);
     if (ok) { correct++; run++; bestRun = Math.max(bestRun, run); }
     else run = 0;
-    results.push({ q, ans, ok });
+    results.push({ q, ans, origAns, ok, order });
     store.practiced[qid] = 1;
     if (ok) {
       if (store.wrong[qid]) {
         store.wrong[qid].streak += 1;
+        store.wrong[qid].updatedAt = Date.now();
         if (store.wrong[qid].streak >= 2) { delete store.wrong[qid]; store.cleared += 1; clearedQids.push(qid); }
         else wrongChanged.push({ qid, streak: store.wrong[qid].streak, wrongCount: store.wrong[qid].wrongCount });
       }
@@ -764,6 +1191,7 @@ function finishSession() {
       if (!store.wrong[qid]) store.wrong[qid] = { streak: 0, wrongCount: 0 };
       store.wrong[qid].streak = 0;
       store.wrong[qid].wrongCount += 1;
+      store.wrong[qid].updatedAt = Date.now();
       wrongChanged.push({ qid, streak: 0, wrongCount: store.wrong[qid].wrongCount });
     }
   }
@@ -786,14 +1214,22 @@ function finishSession() {
   cloudPersistPractice(currentUser.class, currentUser.name, newRecord, wrongChanged, clearedQids);
   clearSession();
   const modeLabel = session.mode === "wrong" ? "錯題複習" : sessionLabel(session);
+  const totalQ = session.qids.length;
   session = null;
   if (pct >= 90) sCorrect(); else if (pct >= 50) { beep(660, 0.15); } else sWrong();
+  // 給家長的一句話（存在學生的成績裡，家長用學生帳號登入就看得到）
+  store.parentNote = { text: buildParentNote(totalQ, correct, pct), date: todayStr() };
+  saveStore(currentUser.class, currentUser.name, store);
   // 成績畫面
   $("result-stars").textContent = "⭐".repeat(stars) + (stars === 0 ? "💪" : "");
-  $("result-title").textContent = pct >= 90 ? "太棒了！你是小小學霸！" : pct >= 70 ? "做得很好！繼續加油！" : pct >= 50 ? "不錯喔！再練一下會更好！" : "別灰心，多練幾次就會進步！";
+  $("result-title").textContent = pct >= 90 ? getSetting("copy_result_90") : pct >= 70 ? getSetting("copy_result_70") : pct >= 50 ? getSetting("copy_result_50") : getSetting("copy_result_low");
   $("result-pct").textContent = pct + "%";
+  $("result-card-total").textContent = results.length;
+  $("result-card-correct").textContent = correct;
+  $("result-card-stars").textContent = stars;
   $("result-detail").textContent = modeLabel + " · 答對 " + correct + " / " + results.length + " 題 · 得到 " + stars + " 顆星";
   $("result-time").textContent = "⏱ 用了 " + fmtTime(store.records[store.records.length - 1].seconds);
+  $("result-parent-note").textContent = "💌 " + store.parentNote.text;
   $("result-badges").innerHTML = newBadges.length
     ? newBadges.map(id => { const b = BADGE_DEFS.find(x => x.id === id); return `<span class="badge">🎉 新徽章：${b.icon} ${b.name}</span>`; }).join("")
     : "";
@@ -802,40 +1238,78 @@ function finishSession() {
   results.forEach((r, i) => {
     const div = document.createElement("div");
     div.className = "card review-item " + (r.ok ? "correct" : "wrong");
-    const yourAns = formatUserAnswer(r.q, r.ans);
-    const rightAns = formatCorrectAnswer(r.q);
+    const yourAns = formatUserAnswer(r.q, r.ans, r.order);
+    const rightAns = formatCorrectAnswer(r.q, r.order);
     div.innerHTML =
       `<div class="review-head"><span>第 ${i + 1} 題 · ${escapeHtml(r.q.subject)} ${escapeHtml(r.q.version)}</span><span>${r.ok ? "✅ 答對了" : "❌ 答錯了"}</span></div>
        <div class="review-stem">${renderRich(r.q.stem, r.q)}</div>
-       <div class="review-ans">你的答案：${escapeHtml(yourAns)}</div>
-       <div class="review-ans">正確答案：${escapeHtml(rightAns)}</div>
+       <div class="review-ans">你的答案：${yourAns}</div>
+       <div class="review-ans">正確答案：${rightAns}</div>
        ${r.q.explanation ? `<div class="review-expl"><b>💡 解析：</b>${escapeHtml(r.q.explanation)}</div>` : ""}`;
     list.appendChild(div);
   });
   show("result");
 }
-function formatUserAnswer(q, ans) {
+/* 選項內容（含圖片）以 HTML 呈現，供解析頁使用 */
+function optContentHtml(q, origIdx) {
+  if (origIdx === undefined || origIdx === null || origIdx < 0 || origIdx >= q.options.length) return "";
+  const stemImgCount = (q.stem.match(/\[圖\]/g) || []).length;
+  const richOpts = renderRichOpts(q.options, q, stemImgCount);
+  return richOpts[origIdx] || "";
+}
+/* 你的答案：顯示當次看到的編號＋選項內容（不是只有 ①②） */
+function formatUserAnswer(q, ans, order) {
   if (ans === undefined || ans === null) return "（未作答）";
   const kind = qKind(q);
+  if (kind === "tf") return ans === "○" ? "○ 是" : "╳ 不是";
   if (kind === "ordering") {
     if (!Array.isArray(ans)) return "（未作答）";
-    return ans.map(i => (i + 1) + ". " + q.options[i]).join(" → ");
+    return ans.map(i => (i + 1) + ". " + optContentHtml(q, i)).join(" → ");
   }
   if (kind === "double") {
     if (!Array.isArray(ans)) return "（未作答）";
-    return "(１)" + (ans[0] || "未選") + "　(２)" + (ans[1] || "未選");
+    const c0 = ans[0] ? optContentHtml(q, ans[0] === "①" ? 0 : 1) : "";
+    const c1 = ans[1] ? optContentHtml(q, ans[1] === "①" ? 0 : 1) : "";
+    return "(１)" + (ans[0] || "未選") + " " + c0 + "　(２)" + (ans[1] || "未選") + " " + c1;
   }
-  if (Array.isArray(ans)) return ans.join("、") || "（未作答）";
-  return ans;
+  if (kind === "multi") {
+    if (!Array.isArray(ans) || !ans.length) return "（未作答）";
+    return ans.map(sym => {
+      const di = OPT_SYMS.indexOf(sym);
+      const oi = order ? order[di] : di;
+      return sym + " " + optContentHtml(q, oi);
+    }).join("、");
+  }
+  const di = OPT_SYMS.indexOf(ans);
+  const oi = order ? order[di] : di;
+  return ans + " " + optContentHtml(q, oi);
 }
-function formatCorrectAnswer(q) {
+/* 正確答案：顯示當次看到的編號＋選項內容 */
+function formatCorrectAnswer(q, order) {
   const kind = qKind(q);
+  if (kind === "tf") return q.answer === "○" ? "○ 是" : "╳ 不是";
   if (kind === "ordering") {
-    return q.answer.map(n => n + ". " + q.options[n - 1]).join(" → ");
+    return q.answer.map(n => n + ". " + optContentHtml(q, n - 1)).join(" → ");
   }
-  if (kind === "double") return "(１)" + q.answer[0] + "　(２)" + q.answer[1];
-  if (Array.isArray(q.answer)) return q.answer.join("、");
-  return q.answer;
+  if (kind === "double") {
+    return "(１)" + q.answer[0] + " " + optContentHtml(q, q.answer[0] === "①" ? 0 : 1)
+      + "　(２)" + q.answer[1] + " " + optContentHtml(q, q.answer[1] === "①" ? 0 : 1);
+  }
+  if (kind === "multi") {
+    return q.answer.map(sym => {
+      const oi = OPT_SYMS.indexOf(sym);
+      const di = order ? order.indexOf(oi) : oi;
+      return OPT_SYMS[di] + " " + optContentHtml(q, oi);
+    }).join("、");
+  }
+  const oi = OPT_SYMS.indexOf(q.answer);
+  const di = order ? order.indexOf(oi) : oi;
+  return OPT_SYMS[di] + " " + optContentHtml(q, oi);
+}
+/* 給家長的一句話（溫和成果小語） */
+function buildParentNote(total, correct, pct) {
+  return getSetting("copy_parent_note")
+    .replace("{total}", String(total)).replace("{correct}", String(correct)).replace("{pct}", String(pct));
 }
 
 /* ---------- 錯題本 ---------- */
@@ -845,7 +1319,7 @@ function showWrongBook() {
   const sum = $("wrong-summary");
   sum.innerHTML = ids.length
     ? `目前錯題 <b>${ids.length}</b> 題 · 已清除 <b>${store.cleared}</b> 題<br><span class="muted small">每題連續答對 2 次就會從錯題本消失。</span>`
-    : "🎉 錯題本是空的！目前沒有錯題，太厲害了！";
+    : escapeHtml(getSetting("copy_wrong_empty"));
   $("btn-wrong-practice").disabled = !ids.length;
   const list = $("wrong-list");
   list.innerHTML = "";
@@ -886,7 +1360,11 @@ function showMyReport() {
       bySub[r.subject].total += r.total;
       bySub[r.subject].correct += r.correct;
     }
-    let html = `<div class="card">累計練習 <b>${store.records.length}</b> 次 · 共 <b>${total}</b> 題 · 答對 <b>${correct}</b> 題 · 平均答對率 <b>${Math.round(correct / total * 100)}%</b> · 星星 <b>⭐ ${store.stars}</b></div>`;
+    let html = "";
+    if (store.parentNote && store.parentNote.text) {
+      html += `<div class="card parent-note">💌 給家長的一句話（${escapeHtml(store.parentNote.date || "")}）：${escapeHtml(store.parentNote.text)}</div>`;
+    }
+    html += `<div class="card">累計練習 <b>${store.records.length}</b> 次 · 共 <b>${total}</b> 題 · 答對 <b>${correct}</b> 題 · 平均答對率 <b>${Math.round(correct / total * 100)}%</b> · 星星 <b>⭐ ${store.stars}</b></div>`;
     html += `<div class="card"><h3 style="margin-top:0">各科答對率</h3>` + SUBJECTS.map(s => {
       const b = bySub[s];
       return b ? `<div>${s}：${b.correct} / ${b.total} 題（${Math.round(b.correct / b.total * 100)}%）</div>` : `<div>${s}：尚未練習</div>`;
@@ -945,7 +1423,9 @@ function aggregateRows(records, wrong) {
 }
 async function showTeacher() {
   stopTimer();
+  if (!teacherAuthed()) { showTeacherGate(); return; }
   teacherViewingArchive = null;
+  fillCopySettings();
   await renderTeacher();
   show("teacher");
 }
@@ -1002,6 +1482,90 @@ async function renderTeacher() {
     const b = bySub[s];
     return `<div class="card">${s}：${b ? b.correct + " / " + b.total + " 題（" + Math.round(b.correct / b.total * 100) + "%）" : "尚無紀錄"}</div>`;
   }).join("");
+  renderTeacherIdle(data.records);
+  renderTeacherReports();
+}
+/* 誰還沒練：0 次練習／超過 7 天沒練 */
+function renderTeacherIdle(records) {
+  const el = $("teacher-idle");
+  if (!el) return;
+  const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const never = [], idle = [];
+  for (const s of ROSTER.students) {
+    const recs = records.filter(r => r.class === s.class && r.name === s.name);
+    if (!recs.length) { never.push(s); continue; }
+    const last = recs.map(r => r.date).sort().pop();
+    if (last < weekAgo) idle.push({ ...s, last });
+  }
+  let html = "<div class='card'><b>還沒練過（" + never.length + " 位）：</b>"
+    + (never.length ? "<br>" + never.map(s => escapeHtml(s.class + "班 " + s.name)).join("、") : "<br>沒有人，全班都練過了，好棒！") + "</div>";
+  html += "<div class='card'><b>超過 7 天沒練（" + idle.length + " 位）：</b>"
+    + (idle.length ? "<br>" + idle.map(s => escapeHtml(s.class + "班 " + s.name) + "（上次 " + s.last + "）").join("、") : "<br>沒有人，大家最近都有練。") + "</div>";
+  el.innerHTML = html;
+}
+/* 學生回報清單（雲端＋本機待上傳；已處理標記存在老師這台裝置） */
+async function renderTeacherReports() {
+  const el = $("teacher-reports");
+  if (!el) return;
+  el.innerHTML = "<div class='card'>正在讀取回報…</div>";
+  const cloud = await cloudLoadReports();
+  const queued = loadReportQueue();
+  const handled = loadHandledReports();
+  const all = [];
+  if (cloud) for (const r of cloud) all.push({ ...r, source: "cloud" });
+  for (const r of queued) all.push({ ...r, source: "local" });
+  all.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  if (!all.length) { el.innerHTML = "<div class='card'>目前沒有學生回報，好安靜。</div>"; return; }
+  el.innerHTML = all.map(r => {
+    const done = handled.includes(r.id);
+    const typeLabel = r.type === "question" ? "題目有疑問" : "網頁有故障";
+    return `<div class="card review-item ${done ? "" : "wrong"}"><div class="review-head"><span>${escapeHtml(typeLabel)} · ${escapeHtml(r.class)}班 ${escapeHtml(r.name)}</span><span>${escapeHtml(String(r.created_at || "").slice(0, 10))}${r.source === "local" ? "（尚未上傳）" : ""}</span></div>
+    <div class="review-stem">${r.question_id ? "題目編號：" + escapeHtml(r.question_id) + "<br>" : ""}${escapeHtml(r.message || "")}</div>
+    <div>${done ? "✅ 已處理" : `<button class="btn btn-ghost small" onclick="markReportHandled('${escapeHtml(r.id)}')">標記已處理</button>`}</div></div>`;
+  }).join("");
+}
+/* 文案設定：讀取與儲存 */
+function fillCopySettings() {
+  const set = (id, v) => { const el = $(id); if (el) el.value = v; };
+  set("copy-welcome", getSetting("welcome_text"));
+  set("copy-exam-date", getSetting("exam_date"));
+  set("copy-wrong-reminder", getSetting("copy_wrong_reminder"));
+  set("copy-result-90", getSetting("copy_result_90"));
+  set("copy-result-70", getSetting("copy_result_70"));
+  set("copy-result-50", getSetting("copy_result_50"));
+  set("copy-result-low", getSetting("copy_result_low"));
+  set("copy-parent-note", getSetting("copy_parent_note"));
+  set("copy-report-thanks", getSetting("copy_report_thanks"));
+  set("copy-countdown", getSetting("copy_countdown"));
+}
+async function saveCopySettings() {
+  const get = (id) => { const el = $(id); return el ? el.value : ""; };
+  const map = {
+    welcome_text: get("copy-welcome"),
+    exam_date: get("copy-exam-date").trim(),
+    copy_wrong_reminder: get("copy-wrong-reminder"),
+    copy_result_90: get("copy-result-90"),
+    copy_result_70: get("copy-result-70"),
+    copy_result_50: get("copy-result-50"),
+    copy_result_low: get("copy-result-low"),
+    copy_parent_note: get("copy-parent-note"),
+    copy_report_thanks: get("copy-report-thanks"),
+    copy_countdown: get("copy-countdown"),
+  };
+  let okCount = 0;
+  for (const [k, v] of Object.entries(map)) { if (await saveSetting(k, v)) okCount++; }
+  alert(okCount === Object.keys(map).length
+    ? "文案已儲存，下次登入就看得到新的內容。"
+    : "已存在本機，但雲端儲存未成功（可能連不上雲端），連線後請再存一次。");
+}
+async function changeTeacherPassword() {
+  const pw = $("new-teacher-password").value;
+  if (!pw || pw.length < 6) { alert("新密碼至少要 6 個字（可以用英文字母加數字）。"); return; }
+  if (!sb || !sb.auth) { alert("目前連不上雲端，請連線後再改。"); return; }
+  const { error } = await sb.auth.updateUser({ password: pw });
+  if (error) { alert("改密碼失敗：" + (error.message || "請再試一次")); return; }
+  $("new-teacher-password").value = "";
+  alert("密碼已經改好了，下次用新密碼登入。");
 }
 async function viewArchive(id) {
   if (!id) { teacherViewingArchive = null; }
@@ -1139,7 +1703,13 @@ async function deleteStudentData(cls, name) {
 /* ---------- 啟動 ---------- */
 $("btn-sound").textContent = soundOn ? "🔊" : "🔇";
 applyFont();
+applyVersionLabels();
 buildClassGrid();
+loadSettings().then(() => { applyVersionLabels(); if (currentUser) renderHome(); });
+initTeacherAuth();
+checkVersion();
+setInterval(checkVersion, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
 $("teacher-tbody").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-del-student]");
   if (!btn) return;
@@ -1148,9 +1718,12 @@ $("teacher-tbody").addEventListener("click", (e) => {
 });
 if (currentUser) {
   renderHome();
+  loadSettings().then(() => { if (currentUser) { renderHome(); showWelcome(); } });
   // 背景與雲端同步，同步完再重畫一次首頁（不卡住登入）
   syncStudentOnLogin(currentUser.class, currentUser.name).then(() => { if (currentUser) renderHome(); }).catch(() => {});
+  flushReports();
 } else show("login");
 /* 測試／除錯出口（不影響功能） */
 window.__ppq = { get cloudStatus() { return cloudStatus; }, get sb() { return sb; },
+  get teacherUser() { return teacherUser; }, teacherAuthed, loadSettings, checkVersion,
   syncStudentOnLogin, cloudPing, loadTeacherData, cloudLoadAll, cloudLoadArchives };

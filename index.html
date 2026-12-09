@@ -27,9 +27,14 @@
       <p class="subtitle small">掃描 QR Code 進來的小朋友，先登入再開始練習喔！</p>
     </div>
     <div class="card login-card">
-      <h2>👋 同學你好，請登入</h2>
+      <h2>🎒 學生入口</h2>
+      <p class="muted small">同學你好，請登入。家長請用學生入口，用孩子的班級＋姓名看自己孩子的成果。</p>
       <label>選擇你的班級</label>
       <div class="class-grid" id="class-grid"></div>
+      <div id="seat-block" class="hidden">
+        <label>你是幾號？點一下你的座號</label>
+        <div class="class-grid" id="seat-grid"></div>
+      </div>
       <label for="name-input">輸入你的姓名</label>
       <input id="name-input" type="text" placeholder="請輸入姓名（例如：王小明）" autocomplete="off">
       <div class="error" id="login-error"></div>
@@ -37,7 +42,24 @@
       <p class="hint">登入方式：選班級＋自己打字輸入姓名</p>
     </div>
     <div class="teacher-link">
-      <button class="btn btn-ghost" onclick="showTeacher()">我是老師 👩‍🏫（老師入口）</button>
+      <button class="btn btn-ghost" onclick="showTeacherGate()">我是老師 👩‍🏫（老師入口）</button>
+    </div>
+  </section>
+
+  <!-- ============ 老師入口（登入／註冊） ============ -->
+  <section id="screen-teacherauth" class="screen hidden">
+    <button class="btn btn-ghost" onclick="show('login')">← 回登入頁</button>
+    <div class="card login-card">
+      <h2>👩‍🏫 老師入口</h2>
+      <p class="muted">只有老師能用。第一次請先用自己的 email＋密碼註冊，收信開通後再登入；之後都用登入。</p>
+      <label for="teacher-email">Email</label>
+      <input id="teacher-email" type="email" placeholder="請輸入 email" autocomplete="username">
+      <label for="teacher-password">密碼</label>
+      <input id="teacher-password" type="password" placeholder="請輸入密碼" autocomplete="current-password">
+      <div class="error" id="teacher-auth-error"></div>
+      <button class="btn btn-primary btn-block" onclick="doTeacherLogin()">登入</button>
+      <button class="btn btn-ghost btn-block" onclick="doTeacherSignup()">第一次註冊</button>
+      <p class="hint"><a href="javascript:void(0)" onclick="doTeacherForgot()">忘記密碼？</a> 點這裡收信重設。</p>
     </div>
   </section>
 
@@ -55,6 +77,15 @@
       </div>
       <div id="badge-row" class="badge-row"></div>
     </div>
+    <div class="card seed-card" id="seed-card">
+      <div class="seed-icon" id="seed-icon">🌱</div>
+      <div class="seed-body">
+        <div class="seed-name" id="seed-name">我的種子：種子</div>
+        <div class="seed-bar"><div class="seed-fill" id="seed-fill"></div></div>
+        <div class="seed-text muted small" id="seed-text"></div>
+      </div>
+    </div>
+    <div id="wrong-reminder" class="card reminder-card hidden"></div>
     <div id="resume-box" class="card resume-card hidden">
       <h3>⏸️ 上次練習還沒做完</h3>
       <p id="resume-info" class="muted"></p>
@@ -105,6 +136,7 @@
       <div class="practice-actions">
         <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
         <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
+        <button class="btn btn-ghost small" onclick="openReport(session && currentQ() ? currentQ().id : '')">💌 回報問題</button>
       </div>
     </div>
     <div class="card question-card">
@@ -115,6 +147,7 @@
     </div>
     <div class="btn-row practice-nav">
       <button class="btn btn-ghost" id="btn-prev" onclick="prevQuestion()">← 上一題</button>
+      <span id="answered-label" class="answered-label">已答 0／5 題</span>
       <button class="btn btn-primary" id="btn-next" onclick="nextQuestion()">下一題 →</button>
     </div>
   </section>
@@ -125,8 +158,14 @@
       <div class="result-stars" id="result-stars">⭐⭐⭐</div>
       <h2 id="result-title">太棒了！</h2>
       <div class="result-score"><span id="result-pct">100%</span></div>
+      <div class="result-cards">
+        <div class="result-mini"><div class="result-mini-num" id="result-card-total">0</div><div class="result-mini-label">練了幾題</div></div>
+        <div class="result-mini"><div class="result-mini-num" id="result-card-correct">0</div><div class="result-mini-label">答對幾題</div></div>
+        <div class="result-mini"><div class="result-mini-num" id="result-card-stars">0</div><div class="result-mini-label">得到幾顆星</div></div>
+      </div>
       <p id="result-detail" class="muted"></p>
       <p id="result-time" class="muted"></p>
+      <div class="parent-note" id="result-parent-note"></div>
       <div class="badge-row" id="result-badges"></div>
     </div>
     <h3>📖 對錯與解析 <span class="muted small">（答完才看得到喔）</span></h3>
@@ -135,6 +174,7 @@
       <button class="btn btn-primary" onclick="showSetup()">再練一次</button>
       <button class="btn btn-ghost" onclick="showWrongBook()">去錯題本看看</button>
       <button class="btn btn-ghost" onclick="goHome()">回首頁</button>
+      <button class="btn btn-ghost" onclick="openReport('')">💌 回報問題</button>
     </div>
   </section>
 
@@ -162,6 +202,7 @@
     <div class="btn-row">
       <button class="btn btn-ghost" onclick="exitTeacher()">← 回登入頁</button>
       <button class="btn btn-primary" onclick="exportCSV()">📥 匯出成績表（CSV）</button>
+      <button class="btn btn-ghost" onclick="doTeacherLogout()">登出老師帳號</button>
     </div>
     <div class="btn-row">
       <button class="btn btn-primary" onclick="archiveCurrent()">📦 封存這次成績</button>
@@ -185,9 +226,96 @@
     <div id="teacher-missed"></div>
     <h3>🧑‍🎓 各科答對率</h3>
     <div id="teacher-subjects"></div>
+    <h3>🔎 誰還沒練</h3>
+    <div id="teacher-idle"></div>
+    <h3>💌 學生回報</h3>
+    <div id="teacher-reports"></div>
+    <h3>✏️ 文案設定</h3>
+    <div class="card">
+      <p class="muted small">這裡改的文字，學生下次登入就看得到。改完請按「儲存文案」。</p>
+      <label>迎賓圖卡內文</label>
+      <textarea id="copy-welcome" rows="5"></textarea>
+      <label>大考日期（倒數用，沒填就不顯示）</label>
+      <input id="copy-exam-date" type="date">
+      <label>倒數顯示文字（{days} 會換成天數）</label>
+      <input id="copy-countdown" type="text">
+      <label>錯題提醒（錯題放超過 3 天沒複習時顯示）</label>
+      <textarea id="copy-wrong-reminder" rows="2"></textarea>
+      <label>練完鼓勵小語（答對率 90% 以上）</label>
+      <input id="copy-result-90" type="text">
+      <label>練完鼓勵小語（答對率 70–89%）</label>
+      <input id="copy-result-70" type="text">
+      <label>練完鼓勵小語（答對率 50–69%）</label>
+      <input id="copy-result-50" type="text">
+      <label>練完鼓勵小語（答對率不到 50%）</label>
+      <input id="copy-result-low" type="text">
+      <label>給家長的一句話（{total}＝練幾題、{correct}＝答對幾題、{pct}＝答對率）</label>
+      <textarea id="copy-parent-note" rows="2"></textarea>
+      <label>回報成功後顯示的話</label>
+      <input id="copy-report-thanks" type="text">
+      <button class="btn btn-primary btn-block" onclick="saveCopySettings()">儲存文案</button>
+    </div>
+    <h3>🔑 改密碼</h3>
+    <div class="card">
+      <label for="new-teacher-password">新的密碼（英文字母＋數字，至少 6 個字）</label>
+      <input id="new-teacher-password" type="password" placeholder="請輸入新密碼" autocomplete="new-password">
+      <button class="btn btn-primary btn-block" onclick="changeTeacherPassword()">改密碼</button>
+      <p class="muted small">忘記密碼時，請先登出，再用登入畫面的「忘記密碼」收信重設。</p>
+    </div>
   </section>
 
 </main>
+
+<footer>個人練習平台 · 版本 <span class="version-label"></span></footer>
+
+<!-- 迎賓圖卡 -->
+<div id="welcome-overlay" class="overlay hidden">
+  <div class="card welcome-modal">
+    <div class="welcome-mascot">🌱</div>
+    <h2>歡迎回來！</h2>
+    <p id="welcome-countdown" class="countdown hidden"></p>
+    <p id="welcome-text" class="welcome-text"></p>
+    <button class="btn btn-primary btn-block big" onclick="closeWelcome()">我已詳閱，開始練習</button>
+    <button class="btn btn-ghost btn-block" onclick="leaveSite()">離開</button>
+  </div>
+</div>
+
+<!-- 離開後的畫面 -->
+<div id="goodbye" class="overlay hidden">
+  <div class="card welcome-modal">
+    <div class="welcome-mascot">👋</div>
+    <h2>已經離開了</h2>
+    <p>請關閉這個分頁喔，謝謝！</p>
+  </div>
+</div>
+
+<!-- 回報問題 -->
+<div id="report-modal" class="overlay hidden">
+  <div class="card welcome-modal">
+    <h2>💌 回報問題</h2>
+    <p class="muted small" id="report-qid"></p>
+    <label for="report-type">發生什麼事？</label>
+    <select id="report-type">
+      <option value="web">網頁有故障</option>
+      <option value="question">題目有疑問</option>
+    </select>
+    <label for="report-msg">寫一句話告訴老師</label>
+    <textarea id="report-msg" rows="3" placeholder="例如：這一題的圖片看不清楚"></textarea>
+    <button class="btn btn-primary btn-block" onclick="submitReport()">送出回報</button>
+    <button class="btn btn-ghost btn-block" onclick="closeReport()">取消</button>
+  </div>
+</div>
+
+<!-- 新版提醒 -->
+<div id="version-modal" class="overlay hidden">
+  <div class="card welcome-modal">
+    <div class="welcome-mascot">🎉</div>
+    <h2>有新版本</h2>
+    <p>有新版本，請重新整理頁面，就能用最新的內容。</p>
+    <button class="btn btn-primary btn-block" onclick="location.reload()">重新整理</button>
+    <button class="btn btn-ghost btn-block" onclick="dismissVersionModal()">等一下再說</button>
+  </div>
+</div>
 
 <!-- 圖片放大 -->
 <div id="lightbox" class="lightbox hidden" onclick="closeLightbox()">

@@ -142,18 +142,26 @@ input[type="text"]:focus { border-color: var(--primary); }
 .progress-text { display: flex; justify-content: space-between; margin-top: 0.3em; font-weight: 700; }
 .practice-top { display: flex; flex-direction: column; }
 .practice-actions { display: flex; gap: 0.5em; justify-content: flex-end; margin-bottom: 0.4em; }
-.question-card { margin-top: 0.2em; }
+.question-card { margin-top: 0.2em; padding: 0.9em 1em; }
 .q-meta { margin-bottom: 0.6em; }
 .tag {
   display: inline-block; color: #fff; border-radius: 999px; padding: 0.2em 0.8em;
   font-size: 0.9em; font-weight: 700; margin-right: 0.5em;
 }
-.q-stem { font-size: 1.15em; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-.q-stem img, .q-options img { max-width: 100%; height: auto; border-radius: 12px; border: 2px solid var(--border); cursor: zoom-in; display: block; margin: 0.6em auto; }
-.q-options { display: grid; gap: 0.6em; margin-top: 1em; }
+.q-stem { font-size: 1.1em; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+/* 題幹／選項圖片改為行內小圖：算式跟文字排在同一行；題幹圖點按可放大，選項圖點按是選答案 */
+.q-stem img {
+  display: inline; vertical-align: middle; max-height: 2.8em; width: auto; max-width: 100%;
+  height: auto; border-radius: 8px; border: 2px solid var(--border); cursor: zoom-in; margin: 0 0.15em;
+}
+.q-options img {
+  display: inline; vertical-align: middle; max-height: 2.6em; width: auto; max-width: 100%;
+  height: auto; border-radius: 8px; border: 2px solid var(--border); cursor: pointer; margin: 0 0.15em;
+}
+.q-options { display: grid; gap: 0.45em; margin-top: 0.8em; }
 .opt-btn {
   text-align: left; background: #fffdf6; border: 2.5px solid var(--border); border-radius: 16px;
-  padding: 0.9em 1em; font-size: 1.05em; line-height: 1.5; cursor: pointer; font-family: inherit;
+  padding: 0.55em 0.9em; font-size: 1.02em; line-height: 1.45; cursor: pointer; font-family: inherit;
   color: var(--ink); word-break: break-word;
 }
 .opt-btn:hover { border-color: #ffd0a8; }
@@ -162,8 +170,18 @@ input[type="text"]:focus { border-color: var(--primary); }
   display: inline-block; min-width: 1.6em; height: 1.6em; line-height: 1.6em; text-align: center;
   background: var(--primary); color: #fff; border-radius: 50%; font-weight: 800; margin-right: 0.5em;
 }
-.q-hint { margin-top: 0.8em; }
-.practice-nav { margin-top: 0.2em; }
+.q-hint { margin-top: 0.5em; }
+/* 交卷列：固定在畫面底部，永遠看得到已答題數與交卷鈕 */
+.practice-nav {
+  position: sticky; bottom: 0; z-index: 5;
+  align-items: center;
+  background: rgba(255, 247, 232, 0.97);
+  border-top: 2px solid var(--border);
+  box-shadow: 0 -4px 12px rgba(120, 80, 20, 0.08);
+  margin: 0.6em -1em -3em; padding: 0.6em 1em 0.7em;
+}
+.practice-nav .btn { min-width: 0; white-space: nowrap; padding: 0.6em 0.9em; }
+.answered-label { font-weight: 800; white-space: nowrap; text-align: center; }
 
 .result-card { text-align: center; }
 .result-stars { font-size: 2.4em; letter-spacing: 0.1em; }
@@ -192,3 +210,69 @@ td:first-child, th:first-child { white-space: nowrap; }
 .lightbox img { max-width: 96vw; max-height: 85vh; border-radius: 12px; background: #fff; }
 .lightbox-hint { color: #fff; margin-top: 0.8em; }
 footer { text-align: center; color: var(--muted); font-size: 0.85em; padding: 1.5em 0; }
+
+/* ---------- v1.2.0 新增：美觀升級＋新元件 ---------- */
+/* 標題漸層字 */
+.hero h1 {
+  background: linear-gradient(90deg, #e56e1a, #ff8a3d 55%, #f2b705);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+/* 主要按鈕加厚底、好按 */
+.btn-primary { min-height: 3.2em; }
+.btn.big { min-height: 3.4em; }
+.menu-card { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+.menu-card:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(120, 80, 20, 0.14); }
+/* 選項形狀標記（顏色＋形狀＋編號三重標記） */
+.opt-mark {
+  display: inline-block; font-weight: 800; margin-right: 0.5em;
+  min-width: 2.6em; text-align: center; border-radius: 999px; padding: 0.1em 0.4em;
+  font-size: 0.9em; background: #fff3d6;
+}
+.opt-mark.mark-0 { color: #d33; }
+.opt-mark.mark-1 { color: #2563eb; }
+.opt-mark.mark-2 { color: #15803d; }
+.opt-mark.mark-3 { color: #7c3aed; }
+/* 題幹／選項大圖：區塊顯示、限高，點按放大看原圖 */
+.q-stem img.big { display: block; max-height: 320px; margin: 0.5em auto; cursor: zoom-in; }
+.q-options img.big { display: block; max-height: 240px; margin: 0.4em auto; }
+@media (max-width: 560px) {
+  .q-stem img.big { max-height: 240px; }
+  .q-options img.big { max-height: 200px; }
+}
+/* 種子成長卡 */
+.seed-card { display: flex; gap: 0.9em; align-items: center; background: #f0f9ec; border-color: #bfe3ac; }
+.seed-icon { font-size: 2.6em; line-height: 1; }
+.seed-body { flex: 1; }
+.seed-name { font-weight: 800; font-size: 1.05em; }
+.seed-bar { height: 12px; background: #dceccb; border-radius: 999px; overflow: hidden; margin: 0.4em 0; }
+.seed-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #7ec850, #22a06b); transition: width 0.4s ease; }
+/* 提醒卡、給家長的一句話 */
+.reminder-card { border-color: #ffd98a; background: #fff8ea; font-weight: 700; line-height: 1.6; }
+.parent-note { background: #eef4ff; border-radius: 12px; padding: 0.7em 0.9em; margin-top: 0.7em; line-height: 1.6; font-weight: 700; }
+/* 徽章牆 */
+.badge-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); }
+.badge { text-align: center; }
+/* 成績小卡（三格數據） */
+.result-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6em; margin: 0.8em 0; }
+.result-mini { background: #fff8ea; border-radius: 14px; padding: 0.6em 0.2em; }
+.result-mini-num { font-size: 1.6em; font-weight: 900; color: var(--primary-dark); }
+.result-mini-label { font-size: 0.85em; color: var(--muted); margin-top: 0.2em; }
+/* 彈窗（迎賓圖卡／回報／新版提醒／離開） */
+.overlay {
+  position: fixed; inset: 0; z-index: 60; background: rgba(60, 40, 10, 0.55);
+  display: flex; align-items: center; justify-content: center; padding: 1em;
+}
+.welcome-modal { max-width: 560px; width: 100%; text-align: center; max-height: 88vh; overflow-y: auto; }
+.welcome-text { white-space: pre-wrap; line-height: 1.9; font-size: 1.08em; text-align: left; }
+.countdown { font-weight: 800; color: var(--primary-dark); background: #fff3d6; border-radius: 999px; padding: 0.4em 1em; display: inline-block; }
+/* 老師後台表單 */
+textarea, select {
+  width: 100%; font-size: 1em; padding: 0.7em 0.8em; font-family: inherit;
+  border: 2px solid var(--border); border-radius: 14px; outline: none; background: #fffdf6;
+}
+textarea:focus, select:focus { border-color: var(--primary); }
+.login-card textarea { margin-bottom: 0.4em; }
+/* 動效減弱時關掉動畫 */
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
