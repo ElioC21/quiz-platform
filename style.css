@@ -60,11 +60,15 @@ h3 { font-size: 1.1em; margin: 1.1em 0 0.4em; }
   padding: 0.7em 0; font-size: 1.05em; font-weight: 700; cursor: pointer;
 }
 .class-btn.selected { background: var(--primary); color: #fff; border-color: var(--primary); }
-input[type="text"] {
+input[type="text"], input[type="password"], input[type="email"], input[type="date"] {
   width: 100%; font-size: 1.1em; padding: 0.7em 0.8em;
   border: 2px solid var(--border); border-radius: 14px; outline: none; background: #fffdf6;
 }
-input[type="text"]:focus { border-color: var(--primary); }
+input[type="text"]:focus, input[type="password"]:focus, input[type="email"]:focus, input[type="date"]:focus { border-color: var(--primary); }
+/* 鍵盤操作時看得到焦點（無障礙） */
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 3px solid var(--primary); outline-offset: 2px;
+}
 .error { color: #d33; font-weight: 700; min-height: 1.4em; margin: 0.4em 0; }
 .hint { color: var(--muted); font-size: 0.85em; text-align: center; }
 .teacher-link { text-align: center; margin-top: 1.2em; }
@@ -276,3 +280,66 @@ textarea:focus, select:focus { border-color: var(--primary); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- v1.3.0 新增：學生帳號＋四科進度＋無障礙 ---------- */
+/* 登入方式切換（三個大按鈕） */
+.mode-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5em; margin: 0.6em 0 0.4em; }
+.mode-tab {
+  border: 2px solid var(--border); background: #fff; border-radius: 14px;
+  padding: 0.7em 0.2em; font-size: 1em; font-weight: 700; cursor: pointer; font-family: inherit;
+}
+.mode-tab.selected { background: var(--primary); color: #fff; border-color: var(--primary); }
+/* 四科進度地圖 */
+.map-row { display: flex; align-items: center; gap: 0.6em; margin: 0.45em 0; }
+.map-dot { width: 1em; height: 1em; border-radius: 50%; flex: none; }
+.map-name { font-weight: 800; width: 2.6em; flex: none; }
+.map-bar { flex: 1; height: 12px; background: #f2e6cf; border-radius: 999px; overflow: hidden; }
+.map-fill { display: block; height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+.map-fill.sub-國語 { background: var(--red); }
+.map-fill.sub-數學 { background: var(--blue); }
+.map-fill.sub-自然 { background: var(--green); }
+.map-fill.sub-社會 { background: var(--purple); }
+.map-num { font-size: 0.85em; color: var(--muted); white-space: nowrap; }
+/* 選項標記：顏色＋形狀＋編號三重標記，再加淡色底更好認 */
+.opt-mark.mark-0 { color: #d33; background: #ffe9e9; }
+.opt-mark.mark-1 { color: #2563eb; background: #e3edff; }
+.opt-mark.mark-2 { color: #15803d; background: #e2f5e6; }
+.opt-mark.mark-3 { color: #7c3aed; background: #efe6ff; }
+/* 臨時密碼大字顯示 */
+.temp-pw-big {
+  font-size: 2.2em; font-weight: 900; letter-spacing: 0.25em; text-align: center;
+  background: #fff3d6; border: 2px dashed var(--primary); border-radius: 14px;
+  padding: 0.4em 0.2em; margin: 0.6em 0;
+}
+/* 彈窗內的標籤 */
+.welcome-modal label { display: block; font-weight: 700; margin: 0.9em 0 0.4em; text-align: left; }
+
+/* ---------- v1.3.0 新增（續）：測試版標示、練題畫面最大化、種子放大 ---------- */
+/* 測試版橫幅（只有測試版網址才顯示：Vercel 預覽網址含 -git-，正式版不含） */
+.preview-banner {
+  background: #ff8a3d; color: #fff; font-weight: 800; text-align: center;
+  padding: 0.45em 0.6em; font-size: 0.95em; letter-spacing: 0.02em;
+}
+/* 螢幕夠大、內容放得下時鎖住滾動（由 updateScrollLock() 控制） */
+body.no-scroll { overflow: hidden; }
+/* 練題畫面最大化：頂部收窄、頁尾隱藏、題目卡片留白縮小，題目與選項是主角 */
+body.on-practice .topbar { padding: 0.3em 0.8em; }
+body.on-practice .brand-text { display: none; }
+body.on-practice .brand { font-size: 1.3em; }
+body.on-practice footer { display: none; }
+body.on-practice .question-card { padding: 0.7em 0.9em; }
+body.on-practice .q-meta { margin-bottom: 0.3em; }
+body.on-practice #app { padding-bottom: 1em; }
+.practice-actions-extra { display: inline-flex; gap: 0.5em; }
+.practice-actions-extra.hidden { display: none; }
+/* 種子放大＋成長階段視覺更明顯（背景隨階段變色，圖示更大） */
+.seed-card { transition: background 0.4s ease; }
+.seed-icon { font-size: 4em; line-height: 1; transition: transform 0.3s ease; }
+.seed-card.stage-1 { background: #f0f9ec; border-color: #bfe3ac; }
+.seed-card.stage-2 { background: #e8f7e0; border-color: #9ed67e; }
+.seed-card.stage-3 { background: #e0f3d8; border-color: #7ec850; }
+.seed-card.stage-4 { background: #d8f0c8; border-color: #5cb85c; }
+.seed-card.stage-5 { background: #fdeef7; border-color: #f0a6d0; }
+.seed-card.stage-5 .seed-icon { animation: seedBloom 1.2s ease; }
+@keyframes seedBloom { 0% { transform: scale(0.7) rotate(-8deg); } 60% { transform: scale(1.15) rotate(4deg); } 100% { transform: scale(1); } }
+.seed-next { font-size: 0.85em; color: var(--muted); margin-top: 0.2em; }

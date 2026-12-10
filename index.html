@@ -7,8 +7,9 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="font-m">
+<div id="preview-banner" class="preview-banner hidden">🧪 測試版 — 這裡是測試環境，練習紀錄不會算進正式版</div>
 <header class="topbar">
-  <div class="brand" onclick="goHome()" title="回首頁">🌟 個人練習平台</div>
+  <div class="brand" onclick="goHome()" title="回首頁"><span class="brand-star">🌟</span> <span class="brand-text">個人練習平台</span></div>
   <div class="top-controls">
     <button class="ctrl-btn" id="btn-sound" onclick="toggleSound()" title="音效開關">🔊</button>
     <button class="ctrl-btn" onclick="changeFont(-1)" title="字體變小">A−</button>
@@ -29,7 +30,12 @@
     <div class="card login-card">
       <h2>🎒 學生入口</h2>
       <p class="muted small">同學你好，請登入。家長請用學生入口，用孩子的班級＋姓名看自己孩子的成果。</p>
-      <label>選擇你的班級</label>
+      <div class="mode-tabs">
+        <button class="mode-tab" data-mode="account" onclick="setLoginMode('account')">帳號登入</button>
+        <button class="mode-tab" data-mode="register" onclick="setLoginMode('register')">第一次辦帳號</button>
+        <button class="mode-tab" data-mode="direct" onclick="setLoginMode('direct')">直接練習</button>
+      </div>
+      <label id="class-label">選擇你的班級</label>
       <div class="class-grid" id="class-grid"></div>
       <div id="seat-block" class="hidden">
         <label>你是幾號？點一下你的座號</label>
@@ -38,8 +44,33 @@
       <label for="name-input">輸入你的姓名</label>
       <input id="name-input" type="text" placeholder="請輸入姓名（例如：王小明）" autocomplete="off">
       <div class="error" id="login-error"></div>
-      <button class="btn btn-primary btn-block" onclick="doLogin()">開始練習 🚀</button>
-      <p class="hint">登入方式：選班級＋自己打字輸入姓名</p>
+      <div id="account-block" class="hidden">
+        <div id="account-number-block" class="hidden">
+          <label for="account-number">輸入你的帳號（5 個數字）</label>
+          <input id="account-number" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="例如 501 班 3 號就是 50103" autocomplete="off">
+          <p class="hint">帳號＝班級＋座號，例如 501 班 3 號就是 50103。不用打國字，全是數字。</p>
+        </div>
+        <label for="account-password">輸入你的密碼</label>
+        <input id="account-password" type="password" placeholder="請輸入密碼" autocomplete="current-password">
+        <div class="error" id="account-error"></div>
+        <button class="btn btn-primary btn-block" onclick="doAccountLogin()">用帳號登入 🚀</button>
+        <p class="hint" id="account-forgot-hint">忘記密碼請找老師，老師會給你一組新的臨時密碼。</p>
+        <p class="hint"><a href="javascript:void(0)" id="account-mode-toggle" onclick="toggleAccountLoginMode()">我是用姓名辦的帳號</a></p>
+      </div>
+      <div id="register-block" class="hidden">
+        <p class="muted small" id="register-step-text"></p>
+        <div id="register-pw-block" class="hidden">
+          <label for="register-password">設定你的密碼（至少 6 個字）</label>
+          <input id="register-password" type="password" placeholder="請輸入密碼" autocomplete="new-password">
+          <label for="register-password2">再打一次密碼</label>
+          <input id="register-password2" type="password" placeholder="請再輸入一次密碼" autocomplete="new-password">
+        </div>
+        <div class="error" id="register-error"></div>
+        <button class="btn btn-primary btn-block" id="btn-register" onclick="doRegister()">檢查身分，下一步 →</button>
+        <p class="hint">辦好帳號以後，換手機或平板也能用帳號繼續練習。</p>
+      </div>
+      <button class="btn btn-primary btn-block" id="btn-direct-login" onclick="doLogin()">開始練習 🚀</button>
+      <p class="hint" id="hint-direct">登入方式：選班級＋自己打字輸入姓名（還沒辦帳號也可以先練）</p>
     </div>
     <div class="teacher-link">
       <button class="btn btn-ghost" onclick="showTeacherGate()">我是老師 👩‍🏫（老師入口）</button>
@@ -83,9 +114,16 @@
         <div class="seed-name" id="seed-name">我的種子：種子</div>
         <div class="seed-bar"><div class="seed-fill" id="seed-fill"></div></div>
         <div class="seed-text muted small" id="seed-text"></div>
+        <div class="seed-next" id="seed-next"></div>
       </div>
     </div>
     <div id="wrong-reminder" class="card reminder-card hidden"></div>
+    <div id="temp-pw-banner" class="card reminder-card hidden"></div>
+    <div class="card" id="subject-map-card">
+      <h3 style="margin-top:0">🗺️ 四科進度</h3>
+      <div id="subject-map"></div>
+      <p class="muted small" style="margin-bottom:0">顏色越滿，表示這科練過的題目越多。想先練哪一科都可以，自己決定。</p>
+    </div>
     <div id="resume-box" class="card resume-card hidden">
       <h3>⏸️ 上次練習還沒做完</h3>
       <p id="resume-info" class="muted"></p>
@@ -108,6 +146,7 @@
         <div class="menu-desc">看看自己的練習成果</div>
       </button>
     </div>
+    <button class="btn btn-ghost btn-block" id="btn-change-pw" onclick="openPwModal()">🔑 改密碼</button>
     <button class="btn btn-ghost btn-block" onclick="doLogout()">登出（換人登入）</button>
   </section>
 
@@ -134,9 +173,12 @@
         <div class="progress-text"><span id="progress-label">第 1 / 10 題</span><span id="timer-label">⏱ 00:00</span></div>
       </div>
       <div class="practice-actions">
-        <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
-        <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
-        <button class="btn btn-ghost small" onclick="openReport(session && currentQ() ? currentQ().id : '')">💌 回報問題</button>
+        <button class="btn btn-ghost small" id="btn-more-actions" onclick="togglePracticeActions()" title="更多功能：暫停、重新開始、回報問題">⋯ 更多</button>
+        <span id="practice-actions-extra" class="practice-actions-extra hidden">
+          <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
+          <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
+          <button class="btn btn-ghost small" onclick="openReport(session && currentQ() ? currentQ().id : '')">💌 回報問題</button>
+        </span>
       </div>
     </div>
     <div class="card question-card">
@@ -164,6 +206,7 @@
         <div class="result-mini"><div class="result-mini-num" id="result-card-stars">0</div><div class="result-mini-label">得到幾顆星</div></div>
       </div>
       <p id="result-detail" class="muted"></p>
+      <p id="result-ghost" class="muted"></p>
       <p id="result-time" class="muted"></p>
       <div class="parent-note" id="result-parent-note"></div>
       <div class="badge-row" id="result-badges"></div>
@@ -207,6 +250,7 @@
     <div class="btn-row">
       <button class="btn btn-primary" onclick="archiveCurrent()">📦 封存這次成績</button>
       <button class="btn btn-ghost" onclick="deleteAllData()">🗑 刪除全部練習紀錄</button>
+      <button class="btn btn-ghost" onclick="downloadBackup()">⬇ 下載全部資料備份</button>
     </div>
     <h2>👩‍🏫 老師後台 <span class="muted small">（雲端版）</span></h2>
     <p class="muted small" id="teacher-cloud-status">正在連線雲端資料庫…</p>
@@ -230,6 +274,20 @@
     <div id="teacher-idle"></div>
     <h3>💌 學生回報</h3>
     <div id="teacher-reports"></div>
+    <h3>🔄 同步紀錄</h3>
+    <div id="teacher-synclog"></div>
+    <h3>🔑 學生帳號</h3>
+    <div class="card">
+      <p class="muted small" id="student-acct-status">正在讀取學生帳號…</p>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="batchCreateAccounts()">一次幫全班辦帳號</button>
+      </div>
+      <p class="muted small">一次辦好後會下載帳號小卡，請印出來發給學生。學生第一次登入後請提醒他們換成自己記得住的密碼。</p>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>班級</th><th>姓名</th><th>帳號狀態</th><th>操作</th></tr></thead>
+      <tbody id="student-acct-tbody"></tbody>
+    </table></div>
     <h3>✏️ 文案設定</h3>
     <div class="card">
       <p class="muted small">這裡改的文字，學生下次登入就看得到。改完請按「儲存文案」。</p>
@@ -253,6 +311,8 @@
       <textarea id="copy-parent-note" rows="2"></textarea>
       <label>回報成功後顯示的話</label>
       <input id="copy-report-thanks" type="text">
+      <label>臨時密碼提醒（學生用臨時密碼登入時，首頁顯示的話）</label>
+      <input id="copy-temp-pw-banner" type="text">
       <button class="btn btn-primary btn-block" onclick="saveCopySettings()">儲存文案</button>
     </div>
     <h3>🔑 改密碼</h3>
@@ -314,6 +374,43 @@
     <p>有新版本，請重新整理頁面，就能用最新的內容。</p>
     <button class="btn btn-primary btn-block" onclick="location.reload()">重新整理</button>
     <button class="btn btn-ghost btn-block" onclick="dismissVersionModal()">等一下再說</button>
+  </div>
+</div>
+
+<!-- 改密碼（學生帳號登入用） -->
+<div id="password-modal" class="overlay hidden">
+  <div class="card welcome-modal">
+    <h2>🔑 改密碼</h2>
+    <p class="muted small">換一個自己記得住的密碼，至少 6 個字，可以用英文字母加數字。</p>
+    <label for="pw-new">新的密碼</label>
+    <input id="pw-new" type="password" placeholder="請輸入新密碼" autocomplete="new-password">
+    <label for="pw-new2">再打一次新密碼</label>
+    <input id="pw-new2" type="password" placeholder="請再輸入一次新密碼" autocomplete="new-password">
+    <div class="error" id="pw-error"></div>
+    <button class="btn btn-primary btn-block" onclick="doChangeStudentPassword()">改好密碼</button>
+    <button class="btn btn-ghost btn-block" onclick="closePwModal()">取消</button>
+  </div>
+</div>
+
+<!-- 第一次用預設密碼（生日）登入的提示：可以換密碼，也可以不換 -->
+<div id="first-login-modal" class="overlay hidden">
+  <div class="card welcome-modal">
+    <h2>🎉 歡迎回來！</h2>
+    <p>你現在用的是預設密碼（你的生日）。要不要換一個自己記得住的密碼？</p>
+    <p class="muted small">也可以先不換，之後在首頁按「改密碼」再換。忘記密碼請找老師，老師會幫你恢復成生日。</p>
+    <button class="btn btn-primary btn-block" onclick="firstLoginChangePw()">換一個密碼</button>
+    <button class="btn btn-ghost btn-block" onclick="closeFirstLoginModal()">先不用換，開始練習</button>
+  </div>
+</div>
+
+<!-- 老師重設後顯示的臨時密碼（只顯示一次） -->
+<div id="temp-pw-modal" class="overlay hidden">
+  <div class="card welcome-modal">
+    <h2>🔑 臨時密碼</h2>
+    <p class="muted" id="temp-pw-who"></p>
+    <div class="temp-pw-big" id="temp-pw-text"></div>
+    <p class="muted small">請把這組密碼告訴學生，並提醒他第一次登入後換成自己記得住的密碼。關掉這個畫面後就看不到了。</p>
+    <button class="btn btn-primary btn-block" onclick="closeTempPwModal()">我記下來了</button>
   </div>
 </div>
 
