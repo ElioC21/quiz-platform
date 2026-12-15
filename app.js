@@ -29,10 +29,79 @@ const COUNTS = [5, 10, 15, 20, 30];
 /* ---------- Supabase（雲端資料庫） ---------- */
 const SUPABASE_URL = "https://vcaecbwhjgawjtqixdce.supabase.co";
 const SUPABASE_KEY = "sb_publishable_1hQGNFOep0g6CCPYKFcOAg_iKe8XPRA"; // publishable 金鑰，設計上就是公開的，可嵌在前端程式碼
+/* ---------- 登入記憶（v1.4.0）：記住我才持久，沒勾關分頁就登出；老師入口永遠不記住 ----------
+ * Supabase Auth 的 session 預設存 localStorage（關分頁還在），不符合上面的規則，
+ * 所以給它一個自訂 storage：依目前登入方式把 session 路由到 localStorage 或 sessionStorage。
+ * - 學生勾「記住我」→ localStorage，下次打開自動登入。
+ * - 學生沒勾 → sessionStorage，關掉分頁就登出（共用裝置安全）。
+ * - 老師入口 → 一律 sessionStorage，關掉分頁就登出，後台不留登入狀態。
+ * 讀取時 sessionStorage 優先（這個分頁的身分），沒有才讀 localStorage（記住我的身分）。
+ * 寫入時只留一份：寫進目標 storage、刪掉另一邊，避免舊身分在下次打開時復活。
+ * 身分切換採「後登入的取代先前的」：同一台裝置同時只有一個身分，不會串紀錄。 */
+let authPersistMode = "session"; // "local" | "session"
+function setAuthPersistMode(mode) {
+  authPersistMode = mode === "local" ? "local" : "session";
+  try { sessionStorage.setItem("ppq_auth_persist", authPersistMode); } catch (e) {}
+}
+function authStorageTarget() { return authPersistMode === "local" ? localStorage : sessionStorage; }
+const authStorage = {
+  getItem(key) {
+    try {
+      const v = sessionStorage.getItem(key);
+      if (v !== null) return v;
+    } catch (e) {}
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  },
+  setItem(key, value) {
+    const target = authStorageTarget();
+    const other = target === localStorage ? sessionStorage : localStorage;
+    try { target.setItem(key, value); } catch (e) {}
+    try { other.removeItem(key); } catch (e) {}
+  },
+  removeItem(key) {
+    try { localStorage.removeItem(key); } catch (e) {}
+    try { sessionStorage.removeItem(key); } catch (e) {}
+  },
+};
+/* 改版遷移（v1.3.x → v1.4.0）：舊版沒有讓使用者選，登入狀態一律存在 localStorage。
+ * 第一次用新版打開時，沒勾過「記住我」的舊登入狀態要清掉，不要自動登入舊帳號；
+ * 老師的舊 session 更要清（老師入口永遠不記住）。清掉後重新登入一次即可。 */
+function migrateLegacyLoginStorage() {
+  let remembered = false;
+  try { remembered = localStorage.getItem("ppq_remember_me") === "1"; } catch (e) {}
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k) keys.push(k); }
+    for (const k of keys) {
+      if (!k.startsWith("sb-")) continue;
+      const v = localStorage.getItem(k) || "";
+      if (!remembered || v.includes(TEACHER_EMAIL)) localStorage.removeItem(k);
+    }
+    if (!remembered) {
+      localStorage.removeItem("ppq_user");
+      localStorage.removeItem("ppq_need_pw_change");
+      localStorage.removeItem("ppq_first_login_prompted");
+    }
+  } catch (e) {}
+  // 這個分頁先前選過的持久模式（重新整理時延續）；沒有就看記住我旗標
+  let mode = null;
+  try { mode = sessionStorage.getItem("ppq_auth_persist"); } catch (e) {}
+  authPersistMode = mode === "local" || mode === "session" ? mode : (remembered ? "local" : "session");
+}
+migrateLegacyLoginStorage();
 let sb = null;
 try {
-  if (window.supabase && window.supabase.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  if (window.supabase && window.supabase.createClient) {
+    sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: { storage: authStorage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    });
+  }
 } catch (e) { sb = null; }
+/* 只登出這台裝置的 Auth session（scope local），不影響其他裝置的登入 */
+async function signOutAuthLocal() {
+  try { if (sb && sb.auth) await sb.auth.signOut({ scope: "local" }); } catch (e) {}
+  teacherUser = null;
+}
 let cloudStatus = sb ? "unknown" : "off"; // online=雲端正常，off=離線或無雲端，unknown=尚未測通
 
 function cloudTimeout(promise, ms) {
@@ -338,7 +407,7 @@ async function syncStudentOnLogin(cls, name) {
 }
 
 /* ---------- 版本 ---------- */
-const APP_VERSION = "v1.3.1";
+const APP_VERSION = "v1.4.0";
 const APP_VERSION_DATE = "2026-12-15";
 
 /* ---------- 學生帳號（Supabase Auth＋假 email） ---------- */
@@ -366,6 +435,17 @@ function studentAccountEmail(cls, name) {
 const TEACHER_EMAIL = "ty900201@gmail.com";
 // 學生帳號 Edge Function（註冊／重設／批次辦帳號都在伺服器端做，service_role 金鑰不出現在前端）
 const STUDENT_FN_URL = SUPABASE_URL + "/functions/v1/student-auth";
+/* 學生憑證（v1.4.0 C 案）：第一次登入用生日月日 4 碼（MMDD），登入後強制改成自己設的 4 位 PIN。
+ * Supabase Auth 的密碼最小長度是 6，4 碼不能直接當 Auth 密碼，所以送進 Auth 前加固定前綴；
+ * Edge Function 建帳號／重設／改 PIN 時用同一條規則。學生看到與輸入的永遠是那 4 碼。
+ * 老師給的臨時密碼（6 字英數）不是 4 碼數字，不加前綴、原樣使用。 */
+function authPasswordForCredential(cred) {
+  return /^\d{4}$/.test(cred) ? "ppq-pin-" + cred : cred;
+}
+/* 現在這個帳號是否還在用第一次的密碼（生日月日或臨時密碼），必須先改 PIN 才能練習 */
+function metaMustChangePassword(meta) {
+  return !!(meta && (meta.must_change_password || meta.initial_password || meta.temp_password));
+}
 async function callStudentFn(action, payload, token) {
   const headers = { "Content-Type": "application/json", "apikey": SUPABASE_KEY };
   if (token) headers["Authorization"] = "Bearer " + token;
@@ -422,7 +502,7 @@ const SETTINGS_DEFAULTS = {
   copy_pin_wrong: "密碼不正確，請再試一次",
   copy_pin_locked: "試太多次了，請等 10 分鐘後再試一次",
   copy_seed_next: "再練 {n} 題，就能長大了！",
-  copy_temp_pw_banner: "你現在用的是老師給的臨時密碼，換一個自己記得住的密碼，之後就不用再找老師了。",
+  copy_temp_pw_banner: "你現在用的是第一次登入的密碼，請先改成自己設的 PIN，之後就用 PIN 登入。",
 };
 let SETTINGS = { ...SETTINGS_DEFAULTS };
 let settingsLoaded = false;
@@ -508,7 +588,8 @@ function showTeacherGate() {
   }
   show("teacherauth");
 }
-async function doTeacherLogin() {
+async function doTeacherLogin() { return runOnce("teacher-login", $("btn-teacher-login"), () => doTeacherLoginImpl()); }
+async function doTeacherLoginImpl() {
   const err = $("teacher-auth-error");
   const lockMs = authLockRemainingMs();
   if (lockMs > 0) { err.textContent = getSetting("copy_pin_locked") + "（還剩約 " + Math.ceil(lockMs / 60000) + " 分鐘）"; return; }
@@ -517,6 +598,7 @@ async function doTeacherLogin() {
   if (!email || !password) { err.textContent = "請輸入 email 和密碼"; return; }
   if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再登入"; return; }
   err.textContent = "登入中…";
+  setAuthPersistMode("session"); // 老師入口永遠不記住：關掉分頁就登出
   const { data, error } = await sb.auth.signInWithPassword({ email, password });
   if (error) {
     recordAuthFail();
@@ -530,6 +612,7 @@ async function doTeacherLogin() {
   }
   resetAuthFail();
   teacherUser = data.user;
+  currentUser = null; clearSavedUser(); // 身分切換：後登入的取代先前的
   err.textContent = "";
   sCorrect();
   await showTeacher();
@@ -542,11 +625,13 @@ async function doTeacherSignup() {
   if (password.length < 6) { err.textContent = "密碼至少要 6 個字"; return; }
   if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再註冊"; return; }
   err.textContent = "註冊中…";
+  setAuthPersistMode("session"); // 老師入口永遠不記住
   const { data, error } = await sb.auth.signUp({ email, password });
   if (error) { err.textContent = "註冊失敗：" + (error.message || "請再試一次"); return; }
   err.textContent = "";
   if (data && data.session) {
     teacherUser = data.session.user;
+    currentUser = null; clearSavedUser();
     sCorrect();
     await showTeacher();
     return;
@@ -563,8 +648,8 @@ async function doTeacherForgot() {
   alert("重設密碼的信已經寄到 " + email + "，請收信照著做。");
 }
 async function doTeacherLogout() {
-  try { if (sb && sb.auth) await sb.auth.signOut(); } catch (e) {}
-  teacherUser = null;
+  await signOutAuthLocal();
+  currentUser = null; clearSavedUser();
   buildClassGrid();
   show("login");
 }
@@ -695,7 +780,8 @@ let reportQid = "";
 function openReport(qid) {
   reportQid = qid || "";
   $("report-qid").textContent = qid ? ("題目編號：" + qid) : "（整份練習）";
-  $("report-type").value = "web";
+  // 逐題回報預選「題目有疑問」，整份回報預選「網頁有故障」，學生少選一步
+  $("report-type").value = qid ? "question" : "web";
   $("report-msg").value = "";
   $("report-modal").classList.remove("hidden");
 }
@@ -704,7 +790,9 @@ function loadReportQueue() {
   try { return JSON.parse(localStorage.getItem("ppq_pending_reports") || "[]"); } catch (e) { return []; }
 }
 function saveReportQueue(q) { localStorage.setItem("ppq_pending_reports", JSON.stringify(q)); }
-async function submitReport() {
+async function submitReport() { return runOnce("report", $("btn-submit-report"), () => submitReportImpl()); }
+async function submitReportImpl() {
+  if (!currentUser) { alert("請先登入，再回報問題喔。"); return; }
   const type = $("report-type").value;
   const msg = $("report-msg").value.trim();
   if (!msg) { alert("請寫一句話告訴老師發生什麼事"); return; }
@@ -779,6 +867,20 @@ function dismissVersionModal() { $("version-modal").classList.add("hidden"); }
 
 /* ---------- 工具 ---------- */
 const $ = (id) => document.getElementById(id);
+/* 防呆（小學生連點）：同一個送出動作進行中，再點也不會重複執行；
+ * 按鈕同時禁用並顯示處理中，避免重複送出紀錄／回報灌爆／重複登入。 */
+const busyActions = new Set();
+async function runOnce(key, btn, fn) {
+  if (busyActions.has(key)) return;
+  busyActions.add(key);
+  let oldText = null;
+  if (btn) { btn.disabled = true; oldText = btn.textContent; btn.textContent = "處理中…"; }
+  try { return await fn(); }
+  finally {
+    busyActions.delete(key);
+    if (btn) { btn.disabled = false; if (oldText !== null) btn.textContent = oldText; }
+  }
+}
 function escapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -854,11 +956,44 @@ function getStore(cls, name) {
 function saveStore(cls, name, store) {
   localStorage.setItem(storeKey(cls, name), JSON.stringify(store));
 }
-let currentUser = null; // {class, name}
-try {
-  const saved = JSON.parse(localStorage.getItem("ppq_user") || "null");
-  if (saved && saved.class && saved.name) currentUser = saved;
-} catch (e) {}
+let currentUser = null; // {class, name, account?, mustChange?}
+/* 登入身分存放（v1.4.0 記住我）：勾了存 localStorage，沒勾只存 sessionStorage（關分頁登出）。
+ * ppq_need_pw_change 跟著身分走同一邊，避免關分頁後還留著「要改密碼」的殘留旗標。 */
+function rememberMeChecked() {
+  const el = $("remember-me");
+  return !!(el && el.checked);
+}
+function saveCurrentUser(remember) {
+  const target = remember ? localStorage : sessionStorage;
+  const other = remember ? sessionStorage : localStorage;
+  try {
+    target.setItem("ppq_user", JSON.stringify(currentUser));
+    target.setItem("ppq_need_pw_change", currentUser && currentUser.mustChange ? "1" : "0");
+    if (remember) localStorage.setItem("ppq_remember_me", "1");
+    else localStorage.removeItem("ppq_remember_me");
+  } catch (e) {}
+  try { other.removeItem("ppq_user"); other.removeItem("ppq_need_pw_change"); } catch (e) {}
+}
+function clearSavedUser() {
+  for (const st of [localStorage, sessionStorage]) {
+    try { st.removeItem("ppq_user"); st.removeItem("ppq_need_pw_change"); } catch (e) {}
+  }
+  try { localStorage.removeItem("ppq_remember_me"); } catch (e) {}
+}
+function loadSavedUser() {
+  // 這個分頁的身分優先（沒勾記住我的登入），其次才是記住我的身分
+  for (const st of [sessionStorage, localStorage]) {
+    try {
+      const saved = JSON.parse(st.getItem("ppq_user") || "null");
+      if (saved && saved.class && saved.name) {
+        if (st === localStorage && localStorage.getItem("ppq_remember_me") !== "1") continue;
+        return saved;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+currentUser = loadSavedUser();
 
 /* ---------- 畫面切換 ---------- */
 const SCREENS = ["login", "teacherauth", "home", "setup", "practice", "result", "wrong", "report", "teacher"];
@@ -940,7 +1075,8 @@ function buildClassGrid() {
     grid.appendChild(b);
   }
 }
-async function doLogin() {
+async function doLogin() { return runOnce("login", $("btn-direct-login"), () => doLoginImpl()); }
+async function doLoginImpl() {
   const name = $("name-input").value.trim();
   const err = $("login-error");
   if (!selectedClass) { err.textContent = "請先選擇班級"; return; }
@@ -949,19 +1085,19 @@ async function doLogin() {
   const ok = ROSTER.students.some(s => s.class === selectedClass && s.name === name
     && (!hasSeats() || !seatsForClass(selectedClass).length || String(s.seat) === String(selectedSeat)));
   if (!ok) { err.textContent = "班級或姓名不正確"; sWrong(); return; }
+  // 直接練習不使用 Auth：先清掉這台裝置先前的 Auth 身分（學生帳號或老師），避免身分串在一起
+  await signOutAuthLocal();
   currentUser = { class: selectedClass, name };
-  localStorage.setItem("ppq_user", JSON.stringify(currentUser));
+  saveCurrentUser(rememberMeChecked());
   err.textContent = "";
   sCorrect();
   await afterStudentLogin();
 }
 async function doLogout() {
-  const wasAccount = !!(currentUser && currentUser.account);
   currentUser = null;
-  localStorage.removeItem("ppq_user");
-  if (wasAccount) {
-    try { if (sb && sb.auth) await sb.auth.signOut(); } catch (e) {}
-  }
+  clearSavedUser();
+  closePwModal();
+  await signOutAuthLocal();
   $("name-input").value = "";
   const ap = $("account-password"); if (ap) ap.value = "";
   selectedClass = "";
@@ -970,36 +1106,34 @@ async function doLogout() {
   show("login");
 }
 
-/* ---------- 登入方式切換（帳號登入／第一次辦帳號／直接練習） ---------- */
-// 直接練習：原本的選班級＋打姓名，保留給還沒辦帳號的學生和家長用。
-// 帳號登入／辦帳號：共用上面的班級＋姓名欄位，再多一個密碼欄位。
+/* ---------- 登入方式切換（帳號登入／直接練習） ---------- */
+// 直接練習：選班級＋點座號＋打姓名，保留給帳號制啟用前的學生和家長用，不擋練習。
+// 帳號登入：帳號＝班級＋座號，第一次用生日月日 4 碼，之後用自己設的 PIN。
+// 帳號由老師在後台一次辦好（v1.4.0），學生不再自己辦帳號，避免別人用班級＋姓名搶先辦。
 let loginMode = localStorage.getItem("ppq_login_mode") || "direct";
-if (["direct", "account", "register"].indexOf(loginMode) < 0) loginMode = "direct";
-let registerStep = 1; // 1=檢查身分，2=設定密碼
+if (["direct", "account"].indexOf(loginMode) < 0) loginMode = "direct";
 function setLoginMode(mode, silent) {
   loginMode = mode;
   localStorage.setItem("ppq_login_mode", mode);
-  registerStep = 1;
   const tabs = document.querySelectorAll(".mode-tab");
   tabs.forEach(t => t.classList.toggle("selected", t.dataset.mode === mode));
   $("account-block").classList.toggle("hidden", mode !== "account");
-  $("register-block").classList.toggle("hidden", mode !== "register");
   $("btn-direct-login").classList.toggle("hidden", mode !== "direct");
   $("hint-direct").classList.toggle("hidden", mode !== "direct");
   if (mode === "account") setAccountLoginMode(hasSeats() ? "number" : "name");
   else {
-    // 直接練習／辦帳號都要看到班級＋姓名欄位
     $("class-label").classList.remove("hidden");
     $("class-grid").classList.remove("hidden");
     document.querySelector('label[for="name-input"]').classList.remove("hidden");
     $("name-input").classList.remove("hidden");
+    buildSeatGrid();
   }
-  if (mode === "register") renderRegisterStep();
-  if (!silent) { $("login-error").textContent = ""; $("account-error").textContent = ""; $("register-error").textContent = ""; }
+  if (!silent) { $("login-error").textContent = ""; $("account-error").textContent = ""; }
 }
 /* 帳號登入的兩種方式（名冊驅動）：
- * - number：名冊有座號時用「帳號（班級＋座號 5 碼）＋密碼（生日 8 碼）」，全是數字，不用打國字。
- * - name：過渡期（名冊還沒有座號／生日）用「選班級＋輸入姓名＋密碼」。
+ * - number：名冊有座號時用「帳號（班級＋座號 5 碼）＋密碼」，全是數字，不用打國字。
+ *   第一次登入的密碼是生日月日 4 碼，登入後強制改成自己設的 4 位 PIN，之後都用 PIN。
+ * - name：用「選班級＋輸入姓名＋密碼」的備用方式（例如座號一時想不起來）。
  * 生日只存在 Supabase students 表，前端永遠收不到生日數字。 */
 let accountLoginMode = "name";
 function studentBySeat(cls, seat) {
@@ -1016,50 +1150,42 @@ function setAccountLoginMode(mode) {
   document.querySelector('label[for="name-input"]').classList.toggle("hidden", number);
   $("name-input").classList.toggle("hidden", number);
   const pw = $("account-password");
+  pw.setAttribute("maxlength", "20");
   if (number) {
-    pw.setAttribute("inputmode", "numeric"); pw.setAttribute("maxlength", "8");
-    pw.placeholder = "你的生日 8 個數字";
-    $("account-mode-toggle").textContent = "我是用姓名辦的帳號";
-    $("account-forgot-hint").textContent = "忘記密碼請找老師，老師會幫你恢復成生日密碼。";
+    pw.setAttribute("inputmode", "numeric");
+    pw.placeholder = "第一次登入：生日月日 4 碼；之後：你的 PIN";
+    $("account-mode-toggle").textContent = "改用班級＋姓名登入";
+    $("account-forgot-hint").textContent = "忘記 PIN 請找老師，老師會幫你恢復成第一次登入的密碼。";
   } else {
-    pw.removeAttribute("inputmode"); pw.setAttribute("maxlength", "20");
-    pw.placeholder = "請輸入密碼";
-    $("account-mode-toggle").textContent = "我是用帳號（數字）登入";
-    $("account-forgot-hint").textContent = "忘記密碼請找老師，老師會給你一組新的臨時密碼。";
+    pw.removeAttribute("inputmode");
+    pw.placeholder = "第一次登入：生日月日 4 碼；之後：你的 PIN";
+    $("account-mode-toggle").textContent = "改用帳號（數字）登入";
+    $("account-forgot-hint").textContent = "忘記 PIN 請找老師，老師會幫你恢復成第一次登入的密碼。";
   }
   $("account-mode-toggle").style.display = hasSeats() ? "" : "none";
 }
 function toggleAccountLoginMode() {
   setAccountLoginMode(accountLoginMode === "number" ? "name" : "number");
 }
-/* 第一次用預設密碼（生日）登入的提示：可以換密碼，也可以不換（同一台裝置只提示一次） */
-function showFirstLoginModal() { $("first-login-modal").classList.remove("hidden"); }
-function closeFirstLoginModal() {
-  $("first-login-modal").classList.add("hidden");
-  localStorage.setItem("ppq_first_login_prompted", "1");
+/* 還在用第一次密碼的帳號：先改 PIN 才能進練習（見 openPwModal 的強制模式） */
+function mustChangePassword() {
+  return !!(currentUser && currentUser.account && currentUser.mustChange);
 }
-function firstLoginChangePw() { closeFirstLoginModal(); openPwModal(); }
-function renderRegisterStep() {
-  const btn = $("btn-register");
-  const pwBlock = $("register-pw-block");
-  if (registerStep === 1) {
-    $("register-step-text").textContent = "第一步：先確認你是誰（選班級＋輸入姓名），確認是第一次辦帳號，才能繼續。";
-    pwBlock.classList.add("hidden");
-    btn.textContent = "檢查身分，下一步 →";
-  } else {
-    $("register-step-text").textContent = "第二步：設定你的密碼（英文字母＋數字，至少 6 個字），要自己記得住喔！";
-    pwBlock.classList.remove("hidden");
-    btn.textContent = "辦好帳號，開始練習 🚀";
-  }
+function guardMustChangePassword() {
+  if (!mustChangePassword()) return false;
+  openPwModal(true);
+  return true;
 }
 function rosterHas(cls, name) {
   return ROSTER.students.some(s => s.class === cls && s.name === name);
 }
 /* 帳號登入（假 email 由班級＋姓名算出來，學生不用記 email）：
- * - 數字登入：帳號＝班級＋座號（5 碼，例如 50103），密碼＝生日（8 碼 YYYYMMDD）。
- * - 姓名登入（過渡期）：選班級＋輸入姓名＋密碼。
+ * - 數字登入：帳號＝班級＋座號（5 碼，例如 50103）。
+ * - 姓名登入（備用）：選班級＋輸入姓名＋密碼。
+ * - 密碼：第一次是生日月日 4 碼，登入後強制改成自己設的 4 位 PIN；忘記 PIN 找老師重設。
  * 失敗訊息不透露帳號存不存在、姓名對不對；連錯 5 次鎖定 10 分鐘。 */
-async function doAccountLogin() {
+async function doAccountLogin() { return runOnce("account-login", $("btn-account-login"), () => doAccountLoginImpl()); }
+async function doAccountLoginImpl() {
   const err = $("account-error");
   const lockMs = studentAuthLockRemainingMs();
   if (lockMs > 0) { err.textContent = getSetting("copy_pin_locked") + "（還剩約 " + Math.ceil(lockMs / 60000) + " 分鐘）"; return; }
@@ -1073,7 +1199,7 @@ async function doAccountLogin() {
     const stu = studentBySeat(cls, Number(acct.slice(3)));
     if (!stu) { recordStudentAuthFail(); err.textContent = "帳號或密碼不正確，請再試一次"; sWrong(); return; }
     name = stu.name;
-    if (!/^\d{8}$/.test(pw)) { err.textContent = "密碼是你的生日 8 個數字"; return; }
+    if (!/^\d{4}$/.test(pw) && pw.length < 6) { err.textContent = "第一次登入請輸入生日月日 4 碼，之後請輸入你自己設的 PIN（4 個數字）"; return; }
   } else {
     const n = $("name-input").value.trim();
     if (!selectedClass) { err.textContent = "請先選擇班級"; return; }
@@ -1083,8 +1209,9 @@ async function doAccountLogin() {
   }
   if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再登入"; return; }
   err.textContent = "登入中…";
+  setAuthPersistMode(rememberMeChecked() ? "local" : "session");
   const email = studentAccountEmail(cls, name);
-  const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+  const { data, error } = await sb.auth.signInWithPassword({ email, password: authPasswordForCredential(pw) });
   if (error) {
     recordStudentAuthFail();
     await new Promise(r => setTimeout(r, 1000));
@@ -1096,72 +1223,17 @@ async function doAccountLogin() {
     return;
   }
   resetStudentAuthFail();
-  currentUser = { class: cls, name, account: true };
-  localStorage.setItem("ppq_user", JSON.stringify(currentUser));
-  // 臨時密碼或預設的生日密碼：提醒學生換一個自己記得住的密碼
   const meta = data && data.user && data.user.user_metadata;
-  const tempPw = meta && meta.temp_password;
-  const initPw = meta && meta.initial_password;
-  localStorage.setItem("ppq_need_pw_change", (tempPw || initPw) ? "1" : "0");
+  currentUser = { class: cls, name, account: true, mustChange: metaMustChangePassword(meta) };
+  saveCurrentUser(rememberMeChecked());
   err.textContent = "";
   $("account-password").value = "";
   sCorrect();
-  // 第一次用預設的生日密碼登入：提示可以換密碼，也可以不換（同一台裝置只提示一次）
-  if (initPw && localStorage.getItem("ppq_first_login_prompted") !== "1") showFirstLoginModal();
+  // 還在用第一次密碼（生日月日或臨時密碼）：先改成自己設的 PIN，改好才能進練習
+  if (mustChangePassword()) { openPwModal(true); return; }
   await afterStudentLogin();
 }
-/* 第一次辦帳號：第一步驗身分（名冊＋還沒辦過），第二步設密碼 */
-async function doRegister() {
-  const err = $("register-error");
-  const name = $("name-input").value.trim();
-  if (!selectedClass) { err.textContent = "請先選擇班級"; return; }
-  if (!name) { err.textContent = "請輸入姓名"; return; }
-  if (registerStep === 1) {
-    const lockMs = studentAuthLockRemainingMs();
-    if (lockMs > 0) { err.textContent = getSetting("copy_pin_locked") + "（還剩約 " + Math.ceil(lockMs / 60000) + " 分鐘）"; return; }
-    if (!rosterHas(selectedClass, name)) { err.textContent = "班級或姓名不正確"; sWrong(); return; }
-    registerStep = 2;
-    renderRegisterStep();
-    $("register-password").focus();
-    return;
-  }
-  const pw = $("register-password").value;
-  const pw2 = $("register-password2").value;
-  if (!pw || pw.length < 6) { err.textContent = "密碼至少要 6 個字（可以用英文字母加數字）"; return; }
-  if (pw.length > 20) { err.textContent = "密碼最多 20 個字"; return; }
-  if (pw !== pw2) { err.textContent = "兩次輸入的密碼不一樣，請再打一次"; return; }
-  if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請先連線再辦帳號"; return; }
-  err.textContent = "辦帳號中…";
-  const res = await callStudentFn("register", { class: selectedClass, name, password: pw });
-  if (!res.ok) {
-    recordStudentAuthFail();
-    if (res.error === "already_registered") {
-      err.textContent = "這個帳號已經辦過了，請用「帳號登入」，忘記密碼請找老師。";
-    } else if (res.error === "fn_unavailable") {
-      err.textContent = "辦帳號功能還沒啟用，請老師先完成設定再試一次。";
-    } else if (res.error === "not_in_roster") {
-      err.textContent = "班級或姓名不正確";
-    } else {
-      err.textContent = "辦帳號失敗，請再試一次（如果一直不行，請找老師）。";
-    }
-    sWrong();
-    return;
-  }
-  // 辦好就直接用新帳號登入（Edge Function 建帳號時已直接開通，不用收確認信）
-  const email = studentAccountEmail(selectedClass, name);
-  const { error } = await sb.auth.signInWithPassword({ email, password: pw });
-  if (error) { err.textContent = "帳號辦好了，但登入失敗，請用「帳號登入」再試一次。"; return; }
-  resetStudentAuthFail();
-  currentUser = { class: selectedClass, name, account: true };
-  localStorage.setItem("ppq_user", JSON.stringify(currentUser));
-  localStorage.setItem("ppq_need_pw_change", "0");
-  $("register-password").value = "";
-  $("register-password2").value = "";
-  err.textContent = "";
-  sCorrect();
-  await afterStudentLogin();
-}
-/* 學生登入後共通流程（帳號登入／辦帳號／直接練習都走這裡） */
+/* 學生登入後共通流程（帳號登入／直接練習都走這裡；須改 PIN 時改好才會走到這裡） */
 async function afterStudentLogin() {
   try {
     await Promise.race([
@@ -1173,45 +1245,78 @@ async function afterStudentLogin() {
   renderHome();
   showWelcome();
 }
-/* 開啟頁面時，帳號登入的學生若 Auth 還在有效期就直接進首頁 */
+/* 開啟頁面時，帳號登入的學生若 Auth 還在有效期就直接進首頁；
+ * 還在用第一次密碼的話，先強制改 PIN（回傳 "must-change"）。 */
 async function verifyStudentSession() {
   try {
     if (!sb || !sb.auth || !currentUser || !currentUser.account) return false;
     const { data } = await sb.auth.getSession();
     const email = studentAccountEmail(currentUser.class, currentUser.name);
-    return !!(data && data.session && data.session.user && data.session.user.email === email);
+    const user = data && data.session && data.session.user;
+    if (!user || user.email !== email) return false;
+    currentUser.mustChange = metaMustChangePassword(user.user_metadata);
+    saveCurrentUser(localStorage.getItem("ppq_remember_me") === "1");
+    return currentUser.mustChange ? "must-change" : true;
   } catch (e) { return false; }
 }
 
-/* ---------- 學生改密碼（帳號登入才能改；臨時密碼用完要換掉） ---------- */
-function openPwModal() {
-  $("pw-error").textContent = "";
+/* ---------- 學生改 PIN（帳號登入用；第一次登入強制改，改好才能練習） ---------- */
+let pwModalForced = false;
+function openPwModal(forced) {
+  pwModalForced = !!forced;
+  $("pw-title").textContent = pwModalForced ? "🔑 先設定你的 PIN" : "🔑 改 PIN";
+  $("pw-desc").textContent = pwModalForced
+    ? "你現在用的是第一次登入的密碼。請設定一組自己記得住的 PIN（4 個數字），之後都用 PIN 登入。設定好才能開始練習喔！"
+    : "換一組自己記得住的 PIN（4 個數字），下次登入就用新的 PIN。";
   $("pw-new").value = "";
   $("pw-new2").value = "";
+  $("pw-error").textContent = "";
+  // 強制模式沒有取消：只能改好 PIN，或登出換人
+  $("pw-cancel").classList.toggle("hidden", pwModalForced);
+  $("pw-logout").classList.toggle("hidden", !pwModalForced);
   $("password-modal").classList.remove("hidden");
+  setTimeout(() => { try { $("pw-new").focus(); } catch (e) {} }, 50);
 }
-function closePwModal() { $("password-modal").classList.add("hidden"); }
-async function doChangeStudentPassword() {
+function closePwModal() {
+  const el = $("password-modal");
+  if (el) el.classList.add("hidden");
+  pwModalForced = false;
+}
+async function doChangeStudentPassword() { return runOnce("change-pin", document.querySelector("#password-modal .btn-primary"), () => doChangeStudentPasswordImpl()); }
+async function doChangeStudentPasswordImpl() {
   const err = $("pw-error");
-  const pw = $("pw-new").value;
-  const pw2 = $("pw-new2").value;
-  if (!pw || pw.length < 6) { err.textContent = "新密碼至少要 6 個字（可以用英文字母加數字）"; return; }
-  if (pw.length > 20) { err.textContent = "新密碼最多 20 個字"; return; }
-  if (pw !== pw2) { err.textContent = "兩次輸入的密碼不一樣，請再打一次"; return; }
-  if (!sb || !sb.auth) { err.textContent = "目前連不上雲端，請連線後再改"; return; }
-  err.textContent = "改密碼中…";
-  const { error } = await sb.auth.updateUser({ password: pw, data: { temp_password: false, initial_password: false } });
-  if (error) { err.textContent = "改密碼失敗：" + (error.message || "請再試一次"); return; }
-  localStorage.setItem("ppq_need_pw_change", "0");
-  // 順便請伺服器端把對照表的臨時密碼標記清掉（學生自己證明身分，不用老師動手）
-  try {
-    const token = await currentAccessToken();
-    if (token) await callStudentFn("clear-temp", { class: currentUser.class, name: currentUser.name }, token);
-  } catch (e) {}
+  const pin = $("pw-new").value.trim();
+  const pin2 = $("pw-new2").value.trim();
+  if (!/^\d{4}$/.test(pin)) { err.textContent = "PIN 要是 4 個數字喔，請再試一次。"; return; }
+  if (pin !== pin2) { err.textContent = "兩次輸入的 PIN 不一樣，請再打一次。"; return; }
+  if (!currentUser || !currentUser.account) { err.textContent = "請先用帳號登入，再設定 PIN。"; return; }
+  err.textContent = "設定中…";
+  // 改 PIN 由伺服器端做：它知道生日月日，可以擋下「PIN 跟生日一樣」，前端不用（也不該）知道生日
+  const token = await currentAccessToken();
+  if (!token) { err.textContent = "登入狀態不見了，請重新登入再設定 PIN。"; return; }
+  const res = await callStudentFn("change-pin", { pin }, token);
+  if (!res.ok) {
+    err.textContent = res.error === "pin_is_birthday"
+      ? "PIN 不能跟生日月日一樣，換一組只有你知道的數字吧。"
+      : res.error === "fn_unavailable"
+        ? "設定 PIN 的功能還沒啟用，請告訴老師，先用「直接練習」也可以練喔。"
+        : "設定失敗，請再試一次（如果一直不行，請找老師）。";
+    sWrong();
+    return;
+  }
+  const wasForced = pwModalForced || mustChangePassword();
+  currentUser.mustChange = false;
+  saveCurrentUser(localStorage.getItem("ppq_remember_me") === "1");
   closePwModal();
   const banner = $("temp-pw-banner");
   if (banner) banner.classList.add("hidden");
-  alert("密碼已經改好了，下次用新密碼登入。");
+  sCorrect();
+  if (wasForced) {
+    alert("PIN 設定好了！下次登入就用這組 PIN。");
+    await afterStudentLogin();
+  } else {
+    alert("PIN 已經改好了，下次用新的 PIN 登入。");
+  }
 }
 
 /* ---------- 首頁 ---------- */
@@ -1229,6 +1334,7 @@ function awardBadge(store, id) {
 }
 function renderHome() {
   if (!currentUser) { show("login"); return; }
+  if (guardMustChangePassword()) { show("login"); return; }
   const store = getStore(currentUser.class, currentUser.name);
   $("home-greeting").textContent = currentUser.class + "班 " + currentUser.name + "，你好！👋";
   const total = store.records.reduce((a, r) => a + r.total, 0);
@@ -1241,9 +1347,9 @@ function renderHome() {
   if (acctBtn) acctBtn.classList.toggle("hidden", !(currentUser && currentUser.account));
   const banner = $("temp-pw-banner");
   if (banner) {
-    const need = currentUser && currentUser.account && localStorage.getItem("ppq_need_pw_change") === "1";
+    const need = mustChangePassword();
     banner.classList.toggle("hidden", !need);
-    if (need) banner.innerHTML = "🔑 " + escapeHtml(getSetting("copy_temp_pw_banner")) + " <button class=\"btn btn-primary small\" onclick=\"openPwModal()\">換密碼</button>";
+    if (need) banner.innerHTML = "🔑 " + escapeHtml(getSetting("copy_temp_pw_banner")) + " <button class=\"btn btn-primary small\" onclick=\"openPwModal(true)\">設定 PIN</button>";
   }
   maybeShowWrongReminder(store);
   $("stat-stars").textContent = "⭐ " + store.stars;
@@ -1282,6 +1388,7 @@ function goHome() { stopTimer(); renderHome(); }
 /* ---------- 選科／題型／題數 ---------- */
 let setupSubject = "", setupQmode = "", setupCount = 10;
 function showSetup() {
+  if (guardMustChangePassword()) return;
   setupSubject = ""; setupQmode = ""; setupCount = 10;
   const grid = $("subject-grid");
   grid.innerHTML = "";
@@ -1376,7 +1483,16 @@ function buildSet(subject, mode, count) {
   const pool = QUESTIONS.filter(q => q.subject === subject && qTypeGroup(q) === mode);
   return shuffle(takeFromPool(pool, store, count)).map(q => q.id);
 }
+let lastStartAt = 0;
+function startGuard() {
+  const now = Date.now();
+  if (now - lastStartAt < 800) return true; // 連點開始：只開一份練習
+  lastStartAt = now;
+  return false;
+}
 function startPractice() {
+  if (guardMustChangePassword()) return;
+  if (startGuard()) return;
   if (!setupQmode) return;
   const qids = buildSet(setupSubject, setupQmode, setupCount);
   if (!qids.length) { alert("這個模式沒有題目"); return; }
@@ -1384,11 +1500,14 @@ function startPractice() {
     qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
+  armPracticeHistory();
   renderQuestion();
   startTimer();
   sClick();
 }
 function startWrongPractice() {
+  if (guardMustChangePassword()) return;
+  if (startGuard()) return;
   const store = getStore(currentUser.class, currentUser.name);
   const ids = shuffle(Object.keys(store.wrong));
   if (!ids.length) { alert("錯題本是空的，先去練習吧！"); return; }
@@ -1398,6 +1517,7 @@ function startWrongPractice() {
     qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
+  armPracticeHistory();
   renderQuestion();
   startTimer();
   sClick();
@@ -1427,6 +1547,7 @@ function resumeSession() {
   session = saved;
   session.startTs = Date.now();
   show("practice");
+  armPracticeHistory();
   renderQuestion();
   startTimer();
   sClick();
@@ -1558,6 +1679,8 @@ function renderQuestion() {
   tag.textContent = q.subject;
   tag.className = "tag sub-" + q.subject;
   $("q-version").textContent = QTYPE_LABEL[qTypeGroup(q)] + " · " + q.exam;
+  const rqBtn = $("btn-report-question");
+  if (rqBtn) rqBtn.onclick = () => openReport(q.id);
   $("q-stem").innerHTML = renderRich(q.stem, q);
   const box = $("q-options");
   box.innerHTML = "";
@@ -1645,12 +1768,21 @@ function renderQuestion() {
   if (answeredEl) answeredEl.textContent = "已答 " + answeredCount() + "／" + session.qids.length + " 題";
   updateScrollLock(); // 題目換了、高度變了，重算一次滾動鎖定
 }
+let lastNavAt = 0;
+function navGuard() {
+  const now = Date.now();
+  if (now - lastNavAt < 350) return true; // 連點下一題／上一題：一次只移動一題，不跳題
+  lastNavAt = now;
+  return false;
+}
 function prevQuestion() {
   if (!session || session.index === 0) return;
+  if (navGuard()) return;
   session.index--; saveSession(); sClick(); renderQuestion();
 }
 function nextQuestion() {
   if (!session) return;
+  if (navGuard()) return;
   const q = currentQ();
   const ans = session.answers[q.id];
   const kind = qKind(q);
@@ -1669,7 +1801,13 @@ function nextQuestion() {
 
 /* ---------- 交卷與成績 ---------- */
 function starsFor(pct) { return pct >= 90 ? 3 : pct >= 70 ? 2 : pct >= 50 ? 1 : 0; }
+let finishingSession = false;
 function finishSession() {
+  if (!session || finishingSession) return; // 交卷連點：只記一次成績
+  finishingSession = true;
+  try { finishSessionImpl(); } finally { finishingSession = false; }
+}
+function finishSessionImpl() {
   stopTimer();
   session.elapsed += Math.floor((Date.now() - session.startTs) / 1000);
   const store = getStore(currentUser.class, currentUser.name);
@@ -1763,6 +1901,11 @@ function finishSession() {
        <div class="review-ans">你的答案：${yourAns}</div>
        <div class="review-ans">正確答案：${rightAns}</div>
        ${r.q.explanation ? `<div class="review-expl"><b>💡 解析：</b>${escapeHtml(r.q.explanation)}</div>` : ""}`;
+    const rb = document.createElement("button");
+    rb.className = "btn btn-ghost small btn-report-q";
+    rb.textContent = "💌 這題有問題";
+    rb.onclick = () => openReport(r.q.id);
+    div.appendChild(rb);
     list.appendChild(div);
   });
   show("result");
@@ -2140,17 +2283,18 @@ async function renderStudentAccounts() {
   const byKey = {};
   for (const a of accounts) byKey[a.class + "|" + a.name] = a;
   const done = accounts.length;
-  statusEl.textContent = "目前 " + done + "／" + ROSTER.students.length + " 位學生辦了帳號。老師可以一次幫全班辦帳號，印出帳號小卡發下去；學生忘記密碼時，在這裡重設（有生日的恢復成生日密碼，沒生日的給一組臨時密碼）。";
+  statusEl.textContent = "目前 " + done + "／" + ROSTER.students.length + " 位學生辦了帳號。老師可以一次幫全班辦帳號，印出帳號小卡發下去；學生第一次用生日月日 4 碼登入，登入後強制改成自己設的 PIN；忘記 PIN 時在這裡重設（恢復成生日月日 4 碼，學生下次登入再改一次 PIN）。";
   bodyEl.innerHTML = ROSTER.students.map(s => {
     const a = byKey[s.class + "|" + s.name];
-    const status = !a ? "尚未辦帳號" : (a.temp_password ? "已辦帳號（臨時密碼，請提醒學生換密碼）" : (a.initial_password ? "已辦帳號（生日密碼，預設）" : "已辦帳號"));
+    const status = !a ? "尚未辦帳號" : (a.must_change_password || a.initial_password || a.temp_password ? "已辦帳號（還沒改 PIN）" : "已辦帳號（已設定 PIN）");
     return `<tr><td>${s.class}</td><td>${escapeHtml(s.name)}</td><td>${status}</td>` +
       `<td>${a ? `<button class="btn btn-ghost small" onclick="resetStudentPassword('${escapeHtml(s.class)}','${escapeHtml(s.name)}')">🔑 重設密碼</button>` : "—"}</td></tr>`;
   }).join("");
 }
-/* 老師幫學生重設密碼：有生日的恢復成生日密碼（不顯示生日數字），沒生日的給一組臨時密碼（只顯示一次） */
-async function resetStudentPassword(cls, name) {
-  if (!confirm("確定要幫 " + cls + "班 " + name + " 重設密碼嗎？\n\n有生日的話會恢復成生日密碼，沒生日的話會產生一組新的臨時密碼；舊密碼馬上不能用。請提醒學生第一次登入後換成自己記得住的密碼。")) return;
+/* 老師幫學生重設 PIN：有生日的恢復成生日月日 4 碼（不顯示生日數字）並強制再改 PIN，沒生日的給臨時密碼（只顯示一次） */
+async function resetStudentPassword(cls, name) { return runOnce("reset-pw", null, () => resetStudentPasswordImpl(cls, name)); }
+async function resetStudentPasswordImpl(cls, name) {
+  if (!confirm("確定要幫 " + cls + "班 " + name + " 重設 PIN 嗎？\n\n會恢復成第一次登入的密碼（生日月日 4 碼）；舊 PIN 馬上不能用。學生下次登入後要再改一次 PIN 才能練習。")) return;
   const token = await currentAccessToken();
   if (!token) { alert("請先登入老師帳號。"); return; }
   const res = await callStudentFn("reset", { class: cls, name }, token);
@@ -2161,7 +2305,7 @@ async function resetStudentPassword(cls, name) {
     return;
   }
   if (res.resetToBirthday) {
-    alert("密碼已經恢復成 " + cls + "班 " + name + " 的生日密碼（8 個數字），請學生用生日登入，第一次登入時可以換密碼。");
+    alert("已經恢復成 " + cls + "班 " + name + " 第一次登入的密碼（生日月日 4 碼）。請學生登入後設定新的 PIN，改好才能練習。");
   } else {
     $("temp-pw-text").textContent = res.tempPassword;
     $("temp-pw-who").textContent = cls + "班 " + name + " 的臨時密碼（只顯示這一次，請記下來）：";
@@ -2170,11 +2314,12 @@ async function resetStudentPassword(cls, name) {
   await renderStudentAccounts();
 }
 function closeTempPwModal() { $("temp-pw-modal").classList.add("hidden"); }
-/* 老師一次幫全班辦帳號：還沒辦的才建；有生日的用生日當預設密碼，沒生日的給臨時密碼，印成小卡發下去 */
-async function batchCreateAccounts() {
+/* 老師一次幫全班辦帳號：還沒辦的才建；第一次密碼是生日月日 4 碼（登入後強制改 PIN），沒生日的給臨時密碼，印成小卡發下去 */
+async function batchCreateAccounts() { return runOnce("batch", null, () => batchCreateAccountsImpl()); }
+async function batchCreateAccountsImpl() {
   const token = await currentAccessToken();
   if (!token) { alert("請先登入老師帳號。"); return; }
-  if (!confirm("要一次幫全班辦帳號嗎？\n\n還沒辦帳號的學生會一次建好：有生日的，帳號是班級＋座號、密碼是生日；還沒生日的，給一組臨時密碼。已經辦過的不會動。辦好後會下載一份帳號小卡（HTML 檔），可以印出來發給學生。")) return;
+  if (!confirm("要一次幫全班辦帳號嗎？\n\n還沒辦帳號的學生會一次建好：帳號是班級＋座號、第一次密碼是生日月日 4 碼，學生登入後要改成自己設的 PIN 才能練習。已經辦過的不會動。辦好後會下載一份帳號小卡（HTML 檔），可以印出來發給學生。")) return;
   const res = await callStudentFn("batch", {}, token);
   if (!res.ok) {
     alert(res.error === "fn_unavailable" ? "批次辦帳號功能還沒啟用，請先部署 Edge Function student-auth。"
@@ -2189,7 +2334,7 @@ async function batchCreateAccounts() {
   await renderStudentAccounts();
 }
 /* 帳號小卡：可列印的 HTML，一位學生一張（班級、姓名、登入網址、帳號、密碼說明）。
- * 生日密碼的小卡絕對不印生日數字，只寫「密碼：你的生日（8 個數字）」。 */
+ * 第一次密碼的小卡絕對不印生日數字，只寫月和日各補成兩位數的說明。 */
 function downloadAccountCards(accounts) {
   const cards = accounts.map(a => {
     const acctNo = (a.seat !== null && a.seat !== undefined && String(a.seat) !== "")
@@ -2198,7 +2343,7 @@ function downloadAccountCards(accounts) {
       ? `登入方式：點「帳號登入」，輸入帳號 ${escapeHtml(acctNo)}（班級＋座號）＋下面這組密碼`
       : `登入方式：點「帳號登入」，選班級＋輸入姓名＋輸入下面這組臨時密碼`;
     const pwLine = a.passwordType === "birthday"
-      ? `<div style="font-size:20px;font-weight:900;margin-top:6px">密碼：你的生日（8 個數字）</div><div style="color:#8a8378">生日就是密碼，不用另外記。第一次登入後，可以換一個自己記得住的密碼。</div>`
+      ? `<div style="font-size:20px;font-weight:900;margin-top:6px">第一次密碼：你的生日月日（4 個數字）</div><div style="color:#8a8378">月和日各補成兩位數，連在一起就是第一次密碼。登入後請改成自己設的 PIN，之後都用 PIN 登入。</div>`
       : `<div style="font-size:24px;font-weight:900;letter-spacing:4px;margin-top:6px">臨時密碼：${escapeHtml(a.tempPassword)}</div>`;
     return `<div style="border:2px solid #f0e2c8;border-radius:16px;padding:14px 18px;margin:10px 0;page-break-inside:avoid;font-family:sans-serif">
       <div style="font-size:20px;font-weight:800">🌟 個人練習平台 · 帳號小卡</div>
@@ -2206,7 +2351,7 @@ function downloadAccountCards(accounts) {
       <div style="margin-top:6px">登入網址：https://quiz-platform-mocha-psi.vercel.app</div>
       <div style="margin-top:6px">${loginLine}</div>
       ${pwLine}
-      <div style="margin-top:6px;color:#8a8378">忘記密碼請找老師，不要把小卡借給別人。</div>
+      <div style="margin-top:6px;color:#8a8378">忘記 PIN 請找老師，不要把小卡借給別人，也不要把 PIN 告訴別人。</div>
     </div>`;
   }).join("");
   const html = "<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"UTF-8\"><title>個人練習平台-帳號小卡</title></head><body>" + cards + "</body></html>";
@@ -2376,6 +2521,28 @@ async function deleteStudentData(cls, name) {
   await renderTeacher();
 }
 
+/* 防呆：練到一半關分頁／重新整理，進度與時間先存好，回來可繼續（不遺失、不重複） */
+function foldSessionTimer() {
+  if (!session || !currentUser) return;
+  session.elapsed += Math.floor((Date.now() - session.startTs) / 1000);
+  session.startTs = Date.now();
+  saveSession();
+}
+window.addEventListener("pagehide", foldSessionTimer);
+window.addEventListener("beforeunload", foldSessionTimer);
+/* 防呆：練題中按瀏覽器上一頁，不要直接離開網站，先暫停回首頁（進度保留） */
+let practiceHistoryArmed = false;
+function armPracticeHistory() {
+  try { history.pushState({ ppqPractice: true }, ""); practiceHistoryArmed = true; } catch (e) {}
+}
+window.addEventListener("popstate", () => {
+  const onPractice = !$("screen-practice").classList.contains("hidden");
+  if (onPractice && session) {
+    pauseSession();
+    armPracticeHistory();
+  }
+});
+
 /* ---------- 鍵盤作答（電腦／平板接鍵盤時：數字鍵選答案，Enter 下一題） ---------- */
 document.addEventListener("keydown", (e) => {
   const tag = (e.target && e.target.tagName) || "";
@@ -2419,7 +2586,8 @@ if (currentUser) {
   if (currentUser.account) {
     // 帳號登入的學生：Auth 還在有效期才直接進首頁，否則回到帳號登入畫面重輸密碼
     verifyStudentSession().then(ok => {
-      if (!ok) { currentUser = null; localStorage.removeItem("ppq_user"); setLoginMode("account", true); show("login"); return; }
+      if (!ok) { currentUser = null; clearSavedUser(); setLoginMode("account", true); show("login"); return; }
+      if (ok === "must-change") { setLoginMode("account", true); show("login"); openPwModal(true); return; }
       renderHome();
       loadSettings().then(() => { if (currentUser) { renderHome(); showWelcome(); } });
       syncStudentOnLogin(currentUser.class, currentUser.name).then(() => { if (currentUser) renderHome(); }).catch(() => {});
@@ -2439,4 +2607,8 @@ window.__ppq = { get cloudStatus() { return cloudStatus; }, get sb() { return sb
   syncStudentOnLogin, cloudPing, loadTeacherData, cloudLoadAll, cloudLoadArchives,
   mergeWrongEntry, checkWrongVersion, cloudApplyWrongIntents, isUniqueViolation, logSync,
   studentAccountEmail, studentBySeat, setAccountLoginMode, seedInfo,
-  updateScrollLock, togglePracticeActions, setLoginMode };
+  updateScrollLock, togglePracticeActions, setLoginMode,
+  authPasswordForCredential, metaMustChangePassword, mustChangePassword,
+  saveCurrentUser, clearSavedUser, loadSavedUser, setAuthPersistMode,
+  get authPersistMode() { return authPersistMode; },
+  get currentUser() { return currentUser; } };

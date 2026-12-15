@@ -343,3 +343,23 @@ body.on-practice #app { padding-bottom: 1em; }
 .seed-card.stage-5 .seed-icon { animation: seedBloom 1.2s ease; }
 @keyframes seedBloom { 0% { transform: scale(0.7) rotate(-8deg); } 60% { transform: scale(1.15) rotate(4deg); } 100% { transform: scale(1); } }
 .seed-next { font-size: 0.85em; color: var(--muted); margin-top: 0.2em; }
+
+/* ---------- v1.4.0 新增：記住我、逐題回報、防呆 ---------- */
+.mode-tabs { grid-template-columns: repeat(2, 1fr); }
+.remember-row {
+  display: flex !important; align-items: center; gap: 0.55em;
+  font-weight: 700; margin: 0.9em 0 0.1em !important; cursor: pointer;
+  min-height: 44px;
+}
+.remember-row input[type="checkbox"] { width: 1.5em; height: 1.5em; flex: none; cursor: pointer; }
+.remember-hint { text-align: left; margin: 0.1em 0 0.4em; }
+.q-meta { display: flex; align-items: center; gap: 0.4em; flex-wrap: wrap; }
+.btn-report-q {
+  margin-left: auto; min-height: 44px; padding: 0.45em 0.9em;
+  font-size: 0.9em; white-space: nowrap;
+}
+.review-item .btn-report-q { margin: 0.5em 0 0 auto; display: block; }
+.btn-logout { border-color: #ffb3c1; color: #b4233a; font-weight: 800; min-height: 3em; }
+@media (max-width: 560px) {
+  .btn-report-q { font-size: 0.85em; padding: 0.45em 0.7em; }
+}
