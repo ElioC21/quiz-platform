@@ -9,7 +9,7 @@
 <body class="font-m">
 <div id="preview-banner" class="preview-banner hidden">🧪 測試版 — 測試紀錄會進正式資料庫</div>
 <header class="topbar">
-  <div class="brand" onclick="goHome()" title="回首頁"><span class="brand-star">🌟</span> <span class="brand-text">個人練習平台</span></div>
+  <div class="brand" onclick="goHome()" title="回首頁"><span class="brand-star">🌟</span> <span class="brand-text">個人練習平台</span><span class="brand-home">回首頁</span></div>
   <div class="top-controls">
     <button class="ctrl-btn" id="btn-sound" onclick="toggleSound()" title="音效開關">🔊</button>
     <button class="ctrl-btn" onclick="changeFont(-1)" title="字體變小">A−</button>
@@ -22,7 +22,7 @@
   <!-- ============ 登入 ============ -->
   <section id="screen-login" class="screen">
     <div class="hero">
-      <div class="mascot">📚</div>
+      <div class="mascot" id="hero-mascot">🌱</div>
       <h1>個人練習平台</h1>
       <p class="subtitle">五上期末考 · 國語・數學・自然・社會</p>
       <p class="subtitle small">掃描 QR Code 進來的小朋友，先登入再開始練習喔！</p>
@@ -59,7 +59,6 @@
         <div class="error" id="account-error"></div>
         <button class="btn btn-primary btn-block" id="btn-account-login" onclick="doAccountLogin()">用帳號登入 🚀</button>
         <p class="hint" id="account-forgot-hint">忘記 PIN 請找老師，老師會幫你恢復成第一次登入的密碼。</p>
-        <p class="hint"><a href="javascript:void(0)" id="account-mode-toggle" onclick="toggleAccountLoginMode()">改用班級＋姓名登入</a></p>
       </div>
       <button class="btn btn-primary btn-block" id="btn-direct-login" onclick="doLogin()">開始練習 🚀</button>
       <p class="hint" id="hint-direct">登入方式：選班級＋點座號＋自己打字輸入姓名（不用密碼也可以先練）</p>
@@ -67,6 +66,7 @@
     <div class="teacher-link">
       <button class="btn btn-ghost" onclick="showTeacherGate()">我是老師 👩‍🏫（老師入口）</button>
     </div>
+    <p class="hint privacy-link"><a href="javascript:void(0)" onclick="openPrivacy()">🔒 隱私權聲明</a>（孩子的資料怎麼保護，家長請看這裡）</p>
   </section>
 
   <!-- ============ 老師入口（登入／註冊） ============ -->
@@ -74,14 +74,13 @@
     <button class="btn btn-ghost" onclick="show('login')">← 回登入頁</button>
     <div class="card login-card">
       <h2>👩‍🏫 老師入口</h2>
-      <p class="muted">只有老師能用。第一次請先用自己的 email＋密碼註冊，收信開通後再登入；之後都用登入。</p>
+      <p class="muted">只有老師能用。請用老師的 email＋密碼登入。</p>
       <label for="teacher-email">Email</label>
       <input id="teacher-email" type="email" maxlength="80" placeholder="請輸入 email" autocomplete="username">
       <label for="teacher-password">密碼</label>
       <input id="teacher-password" type="password" maxlength="64" placeholder="請輸入密碼" autocomplete="current-password">
       <div class="error" id="teacher-auth-error"></div>
       <button class="btn btn-primary btn-block" id="btn-teacher-login" onclick="doTeacherLogin()">登入</button>
-      <button class="btn btn-ghost btn-block" onclick="doTeacherSignup()">第一次註冊</button>
       <p class="hint"><a href="javascript:void(0)" onclick="doTeacherForgot()">忘記密碼？</a> 點這裡收信重設。</p>
     </div>
   </section>
@@ -101,7 +100,7 @@
       <div id="badge-row" class="badge-row"></div>
     </div>
     <div class="card seed-card" id="seed-card">
-      <div class="seed-icon" id="seed-icon">🌱</div>
+      <div class="seed-icon" id="seed-icon">🌱</div><div class="seed-speech" id="seed-speech"></div>
       <div class="seed-body">
         <div class="seed-name" id="seed-name">我的種子：種子</div>
         <div class="seed-bar"><div class="seed-fill" id="seed-fill"></div></div>
@@ -121,7 +120,7 @@
       <p id="resume-info" class="muted"></p>
       <div class="btn-row">
         <button class="btn btn-primary" onclick="resumeSession()">繼續練習</button>
-        <button class="btn btn-ghost" onclick="discardSession()">重新開始</button>
+        <button class="btn btn-ghost" onclick="discardSession()">取消這次練習</button>
       </div>
     </div>
     <div class="menu-grid">
@@ -162,19 +161,16 @@
     <div class="practice-top">
       <div class="progress-wrap">
         <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
-        <div class="progress-text"><span id="progress-label">第 1 / 10 題</span><span id="timer-label">⏱ 00:00</span></div>
+        <div class="progress-text"><span id="progress-label">第 1 / 10 題</span><span id="timer-label">作答時間：00:00</span></div>
       </div>
       <div class="practice-actions">
-        <button class="btn btn-ghost small" id="btn-more-actions" onclick="togglePracticeActions()" title="更多功能：暫停、重新開始、回報問題">⋯ 更多</button>
-        <span id="practice-actions-extra" class="practice-actions-extra hidden">
-          <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
-          <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
-          <button class="btn btn-ghost small" onclick="openReport(session && currentQ() ? currentQ().id : '')">💌 回報問題</button>
-        </span>
+        <button class="btn btn-ghost small" onclick="pauseSession()">⏸ 暫停</button>
+        <button class="btn btn-ghost small" onclick="restartSession()">↺ 重新開始</button>
+        <button class="btn btn-ghost small btn-cancel-session" onclick="cancelSession()">✕ 取消測驗</button>
       </div>
     </div>
     <div class="card question-card">
-      <div class="q-meta"><span id="q-subject" class="tag"></span><span id="q-version" class="muted small"></span><button class="btn btn-ghost small btn-report-q" id="btn-report-question" type="button">💌 這題有問題</button></div>
+      <div class="q-meta"><span id="q-subject" class="tag"></span><span id="q-version" class="muted small"></span></div>
       <div class="q-stem" id="q-stem"></div>
       <div class="q-options" id="q-options"></div>
       <div class="q-hint muted small" id="q-hint"></div>
@@ -232,87 +228,128 @@
     <div id="my-report"></div>
   </section>
 
-  <!-- ============ 老師後台 ============ -->
+  <!-- ============ 老師後台（左側直式分頁 2:8） ============ -->
   <section id="screen-teacher" class="screen hidden">
-    <div class="btn-row">
-      <button class="btn btn-ghost" onclick="exitTeacher()">← 回登入頁</button>
-      <button class="btn btn-primary" onclick="exportCSV()">📥 匯出成績表（CSV）</button>
-      <button class="btn btn-ghost" onclick="doTeacherLogout()">登出老師帳號</button>
-    </div>
-    <div class="btn-row">
-      <button class="btn btn-primary" onclick="archiveCurrent()">📦 封存這次成績</button>
-      <button class="btn btn-ghost" onclick="deleteAllData()">🗑 刪除全部練習紀錄</button>
-      <button class="btn btn-ghost" onclick="downloadBackup()">⬇ 下載全部資料備份</button>
-    </div>
-    <h2>👩‍🏫 老師後台 <span class="muted small">（雲端版）</span></h2>
-    <p class="muted small" id="teacher-cloud-status">正在連線雲端資料庫…</p>
-    <div class="card">
-      <label for="archive-select"><b>📦 查看封存</b></label>
-      <select id="archive-select" onchange="viewArchive(this.value)">
-        <option value="">目前成績</option>
-      </select>
-      <span class="muted small">封存後可切換查看以前考試的成績（唯讀）。</span>
-    </div>
-    <h3>📋 成績總表</h3>
-    <div class="table-wrap"><table id="teacher-table">
-      <thead><tr><th>班級</th><th>姓名</th><th>練習次數</th><th>累計題數</th><th>答對題數</th><th>平均答對率</th><th>錯題數</th><th>星星</th><th>操作</th></tr></thead>
-      <tbody id="teacher-tbody"></tbody>
-    </table></div>
-    <h3>🎯 全班常錯題（前 10 名）</h3>
-    <div id="teacher-missed"></div>
-    <h3>🧑‍🎓 各科答對率</h3>
-    <div id="teacher-subjects"></div>
-    <h3>🔎 誰還沒練</h3>
-    <div id="teacher-idle"></div>
-    <h3>💌 學生回報</h3>
-    <div id="teacher-reports"></div>
-    <h3>🔄 同步紀錄</h3>
-    <div id="teacher-synclog"></div>
-    <h3>🔑 學生帳號</h3>
-    <div class="card">
-      <p class="muted small" id="student-acct-status">正在讀取學生帳號…</p>
-      <div class="btn-row">
-        <button class="btn btn-primary" onclick="batchCreateAccounts()">一次幫全班辦帳號</button>
+    <div class="teacher-head">
+      <h2>👩‍🏫 老師後台</h2>
+      <p class="muted small" id="teacher-cloud-status">正在連線雲端資料庫…</p>
+      <div class="btn-row teacher-head-btns">
+        <button class="btn btn-ghost" onclick="exitTeacher()">← 回登入頁</button>
+        <button class="btn btn-ghost" onclick="doTeacherLogout()">登出老師帳號</button>
       </div>
-      <p class="muted small">一次辦好後會下載帳號小卡，請印出來發給學生。學生第一次用生日月日 4 碼登入，登入後要改成自己設的 PIN 才能練習。</p>
     </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>班級</th><th>姓名</th><th>帳號狀態</th><th>操作</th></tr></thead>
-      <tbody id="student-acct-tbody"></tbody>
-    </table></div>
-    <h3>✏️ 文案設定</h3>
-    <div class="card">
-      <p class="muted small">這裡改的文字，學生下次登入就看得到。改完請按「儲存文案」。</p>
-      <label>迎賓圖卡內文</label>
-      <textarea id="copy-welcome" rows="5"></textarea>
-      <label>大考日期（倒數用，沒填就不顯示）</label>
-      <input id="copy-exam-date" type="date">
-      <label>倒數顯示文字（{days} 會換成天數）</label>
-      <input id="copy-countdown" type="text">
-      <label>錯題提醒（錯題放超過 3 天沒複習時顯示）</label>
-      <textarea id="copy-wrong-reminder" rows="2"></textarea>
-      <label>練完鼓勵小語（答對率 90% 以上）</label>
-      <input id="copy-result-90" type="text">
-      <label>練完鼓勵小語（答對率 70–89%）</label>
-      <input id="copy-result-70" type="text">
-      <label>練完鼓勵小語（答對率 50–69%）</label>
-      <input id="copy-result-50" type="text">
-      <label>練完鼓勵小語（答對率不到 50%）</label>
-      <input id="copy-result-low" type="text">
-      <label>給家長的一句話（{total}＝練幾題、{correct}＝答對幾題、{pct}＝答對率）</label>
-      <textarea id="copy-parent-note" rows="2"></textarea>
-      <label>回報成功後顯示的話</label>
-      <input id="copy-report-thanks" type="text">
-      <label>第一次密碼提醒（學生還沒改 PIN 時顯示的話）</label>
-      <input id="copy-temp-pw-banner" type="text">
-      <button class="btn btn-primary btn-block" onclick="saveCopySettings()">儲存文案</button>
-    </div>
-    <h3>🔑 改密碼</h3>
-    <div class="card">
-      <label for="new-teacher-password">新的密碼（英文字母＋數字，至少 6 個字）</label>
-      <input id="new-teacher-password" type="password" placeholder="請輸入新密碼" autocomplete="new-password">
-      <button class="btn btn-primary btn-block" onclick="changeTeacherPassword()">改密碼</button>
-      <p class="muted small">忘記密碼時，請先登出，再用登入畫面的「忘記密碼」收信重設。</p>
+    <div class="teacher-layout">
+      <nav class="teacher-tabs" id="teacher-tabs">
+        <button class="teacher-tab" data-tab="overview" onclick="switchTeacherTab('overview')">📋 成績總表</button>
+        <button class="teacher-tab" data-tab="missed" onclick="switchTeacherTab('missed')">🎯 常錯題與各科</button>
+        <button class="teacher-tab" data-tab="idle" onclick="switchTeacherTab('idle')">🔎 誰還沒練</button>
+        <button class="teacher-tab" data-tab="reports" onclick="switchTeacherTab('reports')">💌 學生回報</button>
+        <button class="teacher-tab" data-tab="accounts" onclick="switchTeacherTab('accounts')">🔑 學生帳號</button>
+        <button class="teacher-tab" data-tab="copy" onclick="switchTeacherTab('copy')">✏️ 文案設定</button>
+        <button class="teacher-tab" data-tab="data" onclick="switchTeacherTab('data')">📦 封存與備份</button>
+        <button class="teacher-tab" data-tab="password" onclick="switchTeacherTab('password')">🔐 改密碼</button>
+      </nav>
+      <div class="teacher-panels">
+        <div class="teacher-panel" id="teacher-panel-overview">
+          <div class="btn-row">
+            <button class="btn btn-primary" onclick="exportCSV()">📥 匯出成績表（CSV）</button>
+          </div>
+          <div class="card">
+            <label for="archive-select"><b>📦 查看封存</b></label>
+            <select id="archive-select" onchange="viewArchive(this.value)">
+              <option value="">目前成績</option>
+            </select>
+            <span class="muted small">封存後可切換查看以前考試的成績（唯讀）。</span>
+          </div>
+          <div class="table-wrap"><table id="teacher-table">
+            <thead><tr><th>班級</th><th>姓名</th><th>練習次數</th><th>累計題數</th><th>答對題數</th><th>平均答對率</th><th>錯題數</th><th>星星</th><th>操作</th></tr></thead>
+            <tbody id="teacher-tbody"></tbody>
+          </table></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-missed">
+          <h3>🎯 全班常錯題（前 10 名）</h3>
+          <div id="teacher-missed"></div>
+          <h3>🧑‍🎓 各科答對率</h3>
+          <div id="teacher-subjects"></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-idle">
+          <h3>🔎 誰還沒練</h3>
+          <div id="teacher-idle"></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-reports">
+          <h3>💌 學生回報</h3>
+          <div id="teacher-reports"></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-accounts">
+          <h3>🔑 學生帳號</h3>
+          <div class="card">
+            <p class="muted small" id="student-acct-status">正在讀取學生帳號…</p>
+            <div class="btn-row">
+              <button class="btn btn-primary" onclick="batchCreateAccounts()">一次幫全班辦帳號</button>
+              <button class="btn btn-ghost" onclick="downloadAllAccountCards()">🖨 下載全班帳號小卡（列印用）</button>
+            </div>
+            <p class="muted small">帳號小卡是 A4 列印格式（一頁 8 張、附 QR Code 與裁切線），印出來沿虛線剪下發給學生。學生第一次用生日月日 4 碼登入，登入後要改成自己設的 PIN 才能練習；已改 PIN 的學生，小卡會寫「用你自己設的 PIN」。</p>
+            <div class="btn-row">
+              <button class="btn btn-ghost small" onclick="migrateAccountEmails()">帳號 email 遷移（v1.5.0 一次性，部署時按）</button>
+            </div>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>班級</th><th>姓名</th><th>帳號狀態</th><th>操作</th></tr></thead>
+            <tbody id="student-acct-tbody"></tbody>
+          </table></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-copy">
+          <h3>✏️ 文案設定</h3>
+          <div class="card">
+            <p class="muted small">這裡改的文字，學生下次登入就看得到。改完請按「儲存文案」。</p>
+            <label>迎賓圖卡內文</label>
+            <textarea id="copy-welcome" rows="5"></textarea>
+            <label>大考日期（倒數用，沒填就不顯示）</label>
+            <input id="copy-exam-date" type="date">
+            <label>倒數顯示文字（{days} 會換成天數）</label>
+            <input id="copy-countdown" type="text">
+            <label>錯題提醒（錯題放超過 3 天沒複習時顯示）</label>
+            <textarea id="copy-wrong-reminder" rows="2"></textarea>
+            <label>練完鼓勵小語（答對率 90% 以上）</label>
+            <input id="copy-result-90" type="text">
+            <label>練完鼓勵小語（答對率 70–89%）</label>
+            <input id="copy-result-70" type="text">
+            <label>練完鼓勵小語（答對率 50–69%）</label>
+            <input id="copy-result-50" type="text">
+            <label>練完鼓勵小語（答對率不到 50%）</label>
+            <input id="copy-result-low" type="text">
+            <label>給家長的一句話（{total}＝練幾題、{correct}＝答對幾題、{pct}＝答對率）</label>
+            <textarea id="copy-parent-note" rows="2"></textarea>
+            <label>回報成功後顯示的話</label>
+            <input id="copy-report-thanks" type="text">
+            <label>第一次密碼提醒（學生還沒改 PIN 時顯示的話）</label>
+            <input id="copy-temp-pw-banner" type="text">
+            <button class="btn btn-primary btn-block" onclick="saveCopySettings()">儲存文案</button>
+          </div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-data">
+          <h3>📦 封存與備份</h3>
+          <div class="card">
+            <div class="btn-row">
+              <button class="btn btn-primary" onclick="archiveCurrent()">📦 封存這次成績</button>
+              <button class="btn btn-ghost" onclick="downloadBackup()">⬇ 下載全部資料備份</button>
+              <button class="btn btn-ghost" onclick="deleteAllData()">🗑 刪除全部練習紀錄</button>
+            </div>
+            <p class="muted small">封存會把目前成績打包備份並清空，開始新的考試（兩次確認）。備份建議每週下載一次存到自己的雲端空間。</p>
+          </div>
+          <h3>🔄 同步紀錄</h3>
+          <div id="teacher-synclog"></div>
+        </div>
+        <div class="teacher-panel hidden" id="teacher-panel-password">
+          <h3>🔐 改密碼</h3>
+          <div class="card">
+            <label for="new-teacher-password">新的密碼（英文字母＋數字，至少 6 個字）</label>
+            <input id="new-teacher-password" type="password" placeholder="請輸入新密碼" autocomplete="new-password">
+            <button class="btn btn-primary btn-block" onclick="changeTeacherPassword()">改密碼</button>
+            <p class="muted small">忘記密碼時，請先登出，再用登入畫面的「忘記密碼」收信重設。</p>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -327,6 +364,7 @@
     <h2>歡迎回來！</h2>
     <p id="welcome-countdown" class="countdown hidden"></p>
     <p id="welcome-text" class="welcome-text"></p>
+    <p class="hint"><a href="javascript:void(0)" onclick="openPrivacy()">🔒 隱私權聲明</a></p>
     <button class="btn btn-primary btn-block big" onclick="closeWelcome()">我已詳閱，開始練習</button>
     <button class="btn btn-ghost btn-block" onclick="leaveSite()">離開</button>
   </div>
@@ -338,6 +376,45 @@
     <div class="welcome-mascot">👋</div>
     <h2>已經離開了</h2>
     <p>請關閉這個分頁喔，謝謝！</p>
+  </div>
+</div>
+
+
+<!-- 隱私權聲明 -->
+<div id="privacy-modal" class="overlay hidden">
+  <div class="card welcome-modal privacy-modal">
+    <h2>🔒 隱私權聲明</h2>
+    <div class="privacy-body">
+      <p>這個網站是老師自己製作的私人練習平台，只給老師自己的學生自主練習使用，不是公開網站，也沒有廣告、不販售任何資料。</p>
+      <h3>我們收集什麼</h3>
+      <ul>
+        <li>學生的班級、座號、姓名（只用來分辨是誰在練習）。</li>
+        <li>生日「月日」四碼（不存年份），只作為帳號第一次登入的一次性密碼，登入後強制改成孩子自己設的 PIN；生日只存在資料庫裡，不會出現在網站頁面或帳號小卡上。</li>
+        <li>練習紀錄：練了哪一科、幾題、答對幾題、用多久、哪些題目答錯。</li>
+        <li>孩子主動送出的回報訊息（例如「這題圖片看不清楚」）。</li>
+      </ul>
+      <h3>誰看得到</h3>
+      <ul>
+        <li>孩子本人（用自己的帳號＋PIN，或班級＋座號＋姓名登入）看自己的紀錄。</li>
+        <li>家長用孩子的登入方式，看自己孩子的成果。</li>
+        <li>老師在老師後台看全班彙整（誰練了、答對率、錯題），用來教學與提醒。</li>
+        <li>其他人看不到：成績資料庫不開放公開讀取，必須通過身分驗證、而且只能讀自己的紀錄；學生名單也不放在網站公開檔案裡。</li>
+      </ul>
+      <h3>密碼怎麼保護</h3>
+      <ul>
+        <li>PIN 只以加密雜湊形式存放在登入系統，老師也看不到孩子的 PIN；忘記 PIN 由老師重設。</li>
+        <li>老師後台有獨立的 email＋密碼登入，只有老師能進。</li>
+        <li>請提醒孩子：帳號小卡不要借給別人，PIN 不要告訴同學。</li>
+      </ul>
+      <h3>資料放在哪裡、留多久</h3>
+      <ul>
+        <li>資料存放在 Supabase 雲端資料庫（新加坡機房），網站由 Vercel 提供，傳輸全程加密（HTTPS）。</li>
+        <li>每次考試結束，老師會封存成績並清空，開始新的考試；封存備份只存在老師自己的雲端空間。</li>
+        <li>家長若希望刪除孩子的資料，或有任何疑問，請直接聯絡老師，老師會協助處理。</li>
+      </ul>
+      <p class="muted small">本聲明版本：v1.5.0（2026-12-15）。平台功能若有調整涉及資料使用，會同步更新本聲明。</p>
+    </div>
+    <button class="btn btn-primary btn-block" onclick="closePrivacy()">我知道了</button>
   </div>
 </div>
 
@@ -402,7 +479,6 @@
   <div class="lightbox-hint">點一下任意處關閉</div>
 </div>
 
-<script src="students.js"></script>
 <script src="questions-part1.js"></script>
 <script src="questions-part2.js"></script>
 <script src="questions-part3.js"></script>
@@ -411,6 +487,48 @@
 <script src="questions-part6.js"></script>
 <script src="questions-part7.js"></script>
 <script src="questions.js"></script>
+<script>
+/* Sentry 錯誤監控（v1.5.0）：只送程式錯誤，不送學生個資。
+ * - 輕量 loader：SDK 延遲載入，不擋頁面開啟；離線或被擋時網站照常運作。
+ * - sendDefaultPii=false、不開效能追蹤與重播；beforeSend 再清一次：
+ *   移除 user、把目前登入學生的姓名從錯誤訊息裡換掉。
+ * DSN 是公開 client key（設計上可嵌前端），不是密碼。 */
+window.__sentryBeforeSend = function (event) {
+  try {
+    delete event.user;
+    var name = window.__ppq && window.__ppq.currentUser && window.__ppq.currentUser.name;
+    var scrub = function (v) {
+      if (typeof v !== "string") return v;
+      var out = v;
+      if (name) out = out.split(name).join("（學生）");
+      return out;
+    };
+    if (event.message) event.message = scrub(event.message);
+    if (event.exception && event.exception.values) {
+      event.exception.values.forEach(function (ex) { if (ex.value) ex.value = scrub(ex.value); });
+    }
+    if (event.breadcrumbs) {
+      event.breadcrumbs = event.breadcrumbs.filter(function (b) {
+        return b.category !== "console" && b.category !== "xhr" && b.category !== "fetch";
+      });
+      event.breadcrumbs.forEach(function (b) { if (b.message) b.message = scrub(b.message); });
+    }
+    if (event.request) { delete event.request.cookies; delete event.request.headers; delete event.request.data; }
+  } catch (e) {}
+  return event;
+};
+window.sentryOnLoad = function () {
+  Sentry.init({
+    dsn: "https://80a23bd47ae183e6408c0bd4666f182e@o4512605986095104.ingest.us.sentry.io/4512605988585472",
+    release: "quiz-platform@v1.5.0",
+    environment: location.hostname.includes("-git-") || location.hostname === "localhost" ? "preview" : "production",
+    sendDefaultPii: false,
+    tracesSampleRate: 0,
+    beforeSend: window.__sentryBeforeSend,
+  });
+};
+</script>
+<script src="https://js.sentry-cdn.com/80a23bd47ae183e6408c0bd4666f182e.min.js" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="app.js"></script>
 </body>
