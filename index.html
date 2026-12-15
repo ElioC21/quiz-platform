@@ -99,6 +99,12 @@
       </div>
       <div id="badge-row" class="badge-row"></div>
     </div>
+    <div class="card daily-card" id="daily-card">
+      <h3 id="daily-title" style="margin-top:0">🌞 今天的小任務</h3>
+      <p id="daily-desc" class="daily-desc"></p>
+      <p id="daily-sub" class="muted small"></p>
+      <button class="btn btn-primary btn-block" id="btn-daily" onclick="startDailyTask()">開始今天的小任務 🚀</button>
+    </div>
     <div class="card seed-card" id="seed-card">
       <div class="seed-icon" id="seed-icon">🌱</div><div class="seed-speech" id="seed-speech"></div>
       <div class="seed-body">
@@ -145,12 +151,14 @@
   <section id="screen-setup" class="screen hidden">
     <button class="btn btn-ghost" onclick="goHome()">← 回首頁</button>
     <h2>📝 開始練習</h2>
-    <p class="muted">五上期末考 · 先選科目，再選題型和題數</p>
+    <p class="muted">五上期末考 · 先選科目，再選題型、模式和題數</p>
     <h3>1️⃣ 選科目</h3>
     <div class="subject-grid" id="subject-grid"></div>
     <h3>2️⃣ 選題型</h3>
     <div id="type-list" class="version-list"><p class="muted">請先選科目</p></div>
-    <h3>3️⃣ 選題數</h3>
+    <h3>3️⃣ 選模式</h3>
+    <div id="exam-mode-list" class="version-list"></div>
+    <h3>4️⃣ 選題數</h3>
     <div class="count-grid" id="count-grid"></div>
     <p class="muted small" id="setup-note"></p>
     <button class="btn btn-primary btn-block big" id="btn-start" onclick="startPractice()" disabled>開始練習 🚀</button>
@@ -169,11 +177,16 @@
         <button class="btn btn-ghost small btn-cancel-session" onclick="cancelSession()">✕ 取消測驗</button>
       </div>
     </div>
+    <div id="eye-banner" class="eye-banner hidden">
+      <span id="eye-banner-text"></span>
+      <button class="btn btn-ghost small" id="btn-eye-dismiss" onclick="dismissEyeReminder()">我休息好了</button>
+    </div>
     <div class="card question-card">
-      <div class="q-meta"><span id="q-subject" class="tag"></span><span id="q-version" class="muted small"></span></div>
+      <div class="q-meta"><span id="q-subject" class="tag"></span><span id="q-mode-badge" class="tag mode-badge"></span><span id="q-version" class="muted small"></span><button class="btn btn-ghost small btn-tts" id="btn-tts" onclick="speakQuestion()">🔊 朗讀題目</button></div>
       <div class="q-stem" id="q-stem"></div>
       <div class="q-options" id="q-options"></div>
       <div class="q-hint muted small" id="q-hint"></div>
+      <div id="q-feedback" class="q-feedback hidden"></div>
     </div>
     <div class="btn-row practice-nav">
       <button class="btn btn-ghost" id="btn-prev" onclick="prevQuestion()">← 上一題</button>
@@ -324,6 +337,24 @@
             <input id="copy-report-thanks" type="text">
             <label>第一次密碼提醒（學生還沒改 PIN 時顯示的話）</label>
             <input id="copy-temp-pw-banner" type="text">
+            <label>每日小任務提醒（{subjects}＝今天科目、{count}＝題數）</label>
+            <textarea id="copy-daily-task" rows="2"></textarea>
+            <label>每日小任務完成後顯示的話</label>
+            <input id="copy-daily-done" type="text">
+            <label>排程最後一天（整理重點）顯示的話</label>
+            <textarea id="copy-daily-final" rows="2"></textarea>
+            <label>護眼提醒（連續練題約 20 分鐘顯示）</label>
+            <input id="copy-eye-rest" type="text">
+            <label>考前提醒訊息（後台「誰還沒練」一鍵複製；{names}＝還沒練／久沒練的孩子，{count}＝人數）</label>
+            <textarea id="copy-teacher-reminder" rows="3"></textarea>
+            <label>每日小任務排程開始日期</label>
+            <input id="copy-daily-start" type="date">
+            <label>每日小任務排程結束日期（最後一天只整理重點、以錯題為主）</label>
+            <input id="copy-daily-end" type="date">
+            <label>每日科目輪替（一行一天，科目用＋分隔，每天一到兩科，會依序輪替）</label>
+            <textarea id="copy-daily-subjects" rows="4"></textarea>
+            <label>每日小任務題數（5–30）</label>
+            <input id="copy-daily-count" type="number" min="5" max="30" step="1">
             <button class="btn btn-primary btn-block" onclick="saveCopySettings()">儲存文案</button>
           </div>
         </div>
@@ -412,7 +443,7 @@
         <li>每次考試結束，老師會封存成績並清空，開始新的考試；封存備份只存在老師自己的雲端空間。</li>
         <li>家長若希望刪除孩子的資料，或有任何疑問，請直接聯絡老師，老師會協助處理。</li>
       </ul>
-      <p class="muted small">本聲明版本：v1.5.0（2026-12-15）。平台功能若有調整涉及資料使用，會同步更新本聲明。</p>
+      <p class="muted small">本聲明版本：v1.6.0（2026-12-16）。平台功能若有調整涉及資料使用，會同步更新本聲明。</p>
     </div>
     <button class="btn btn-primary btn-block" onclick="closePrivacy()">我知道了</button>
   </div>
@@ -520,7 +551,7 @@ window.__sentryBeforeSend = function (event) {
 window.sentryOnLoad = function () {
   Sentry.init({
     dsn: "https://80a23bd47ae183e6408c0bd4666f182e@o4512605986095104.ingest.us.sentry.io/4512605988585472",
-    release: "quiz-platform@v1.5.0",
+    release: "quiz-platform@v1.6.0",
     environment: location.hostname.includes("-git-") || location.hostname === "localhost" ? "preview" : "production",
     sendDefaultPii: false,
     tracesSampleRate: 0,

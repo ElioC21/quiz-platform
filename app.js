@@ -354,8 +354,8 @@ async function syncStudentOnLogin(cls, name, seat) {
 }
 
 /* ---------- 版本 ---------- */
-const APP_VERSION = "v1.5.0";
-const APP_VERSION_DATE = "2026-12-15";
+const APP_VERSION = "v1.6.0";
+const APP_VERSION_DATE = "2026-12-16";
 
 /* ---------- 學生帳號（Supabase Auth＋假 email） ---------- */
 // 學生沒有 email，登入用的 email 是系統從班級＋姓名算出來的假 email（stu-<雜湊>@quiz.local），
@@ -455,6 +455,16 @@ const SETTINGS_DEFAULTS = {
   copy_pin_locked: "試太多次了，請等 10 分鐘後再試一次",
   copy_seed_next: "再練 {n} 題，就能長大了！",
   copy_temp_pw_banner: "你現在用的是第一次登入的密碼，請先改成自己設的 PIN，之後就用 PIN 登入。",
+  // v1.6.0 每日小任務／考前排程／護眼／考前提醒（老師後台文案設定可改）
+  copy_daily_task: "今天的小任務是{subjects}，練 {count} 題就好，慢慢來，練完就可以休息了。",
+  copy_daily_done: "今天的小任務完成了，你很認真！想再練一點也可以，不練也沒關係。",
+  copy_daily_final: "明天就是期末考了，今天只整理重點：把錯題再看一次就好，早點休息。",
+  copy_eye_rest: "眼睛休息一下吧：抬頭看遠方 20 秒，眨眨眼睛，再回來繼續。",
+  copy_teacher_reminder: "各位家長好～期末考快到了，提醒孩子這幾天可以打開個人練習平台，練個 5 到 10 題就好，慢慢複習、不用有壓力。還沒開始或好久沒練的孩子：{names}。練一點點也很好，我們一起陪孩子穩穩準備，謝謝大家！",
+  daily_schedule_start: "2026-12-29",
+  daily_schedule_end: "2027-01-11",
+  daily_schedule_subjects: "國語＋數學\n自然＋社會\n數學＋自然\n社會＋國語",
+  daily_task_count: "10",
 };
 let SETTINGS = { ...SETTINGS_DEFAULTS };
 let settingsLoaded = false;
@@ -869,7 +879,11 @@ function fmtTime(sec) {
   const m = Math.floor(sec / 60), s = sec % 60;
   return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
 }
-function todayStr() { return new Date().toISOString().slice(0, 10); }
+function localDateStr(d) {
+  const x = d ? new Date(d) : new Date();
+  return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0");
+}
+function todayStr() { return localDateStr(new Date()); }
 /* 每筆紀錄的唯一 id（client 端產生），讓雲端寫入可重送而不重複 */
 function newUuid() {
   if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
@@ -970,6 +984,7 @@ currentUser = loadSavedUser();
 /* ---------- 畫面切換 ---------- */
 const SCREENS = ["login", "teacherauth", "home", "setup", "practice", "result", "wrong", "report", "teacher"];
 function show(id) {
+  if (id !== "practice") stopTts(); // 離開練題畫面就停止朗讀，不疊音
   for (const s of SCREENS) $("screen-" + s).classList.add("hidden");
   $("screen-" + id).classList.remove("hidden");
   // 練題畫面：最大化利用螢幕空間（頂部收窄、頁尾隱藏、功能按鈕收合），題目與選項是主角
@@ -1088,6 +1103,7 @@ async function doLoginImpl() {
   await afterStudentLogin();
 }
 async function doLogout() {
+  stopTts();
   currentUser = null;
   clearSavedUser();
   closePwModal();
@@ -1317,6 +1333,7 @@ function renderHome() {
   const correct = store.records.reduce((a, r) => a + r.correct, 0);
   $("home-sub").textContent = total ? "你已經練習了 " + total + " 題，繼續加油！" : getSetting("copy_home_empty");
   renderSeed(store);
+  renderDailyCard(store);
   renderSubjectMap(store);
   // 帳號登入才顯示「改密碼」按鈕；臨時密碼要提醒換掉
   const acctBtn = $("btn-change-pw");
@@ -1359,13 +1376,13 @@ function maybeShowWrongReminder(store) {
   el.innerHTML = "💡 " + escapeHtml(getSetting("copy_wrong_reminder")) + "（目前有 " + stale.length + " 題放超過 3 天了）";
   el.classList.remove("hidden");
 }
-function goHome() { stopTimer(); renderHome(); }
+function goHome() { stopTimer(); stopTts(); eyeOnLeavePractice(); renderHome(); }
 
 /* ---------- 選科／題型／題數 ---------- */
-let setupSubject = "", setupQmode = "", setupCount = 10;
+let setupSubject = "", setupQmode = "", setupCount = 10, setupExamMode = "practice";
 function showSetup() {
   if (guardMustChangePassword()) return;
-  setupSubject = ""; setupQmode = ""; setupCount = 10;
+  setupSubject = ""; setupQmode = ""; setupCount = 10; setupExamMode = "practice";
   const grid = $("subject-grid");
   grid.innerHTML = "";
   for (const sub of SUBJECTS) {
@@ -1412,11 +1429,348 @@ function renderSetup() {
     b.onclick = () => { setupCount = c; sClick(); renderSetup(); };
     cgrid.appendChild(b);
   }
+  const mlist = $("exam-mode-list");
+  if (mlist) {
+    mlist.innerHTML = "";
+    const modes2 = [
+      { mode: "practice", label: "🌱 練習模式", desc: "答完一題，馬上看對錯" },
+      { mode: "mock", label: "📝 模擬考模式", desc: "像考試一樣，整卷寫完才看解析" },
+    ];
+    for (const m of modes2) {
+      const b = document.createElement("button");
+      b.className = "version-btn exam-mode-btn" + (setupExamMode === m.mode ? " selected" : "");
+      b.dataset.examMode = m.mode;
+      b.innerHTML = escapeHtml(m.label) + "<span class='v-count'>" + escapeHtml(m.desc) + "</span>";
+      b.onclick = () => { setupExamMode = m.mode; sClick(); renderSetup(); };
+      mlist.appendChild(b);
+    }
+  }
   const pool = setupQmode ? QUESTIONS.filter(q => q.subject === setupSubject && (setupQmode === "mixed" ? true : qTypeGroup(q) === setupQmode)) : [];
   $("setup-note").textContent = setupQmode
     ? "這個模式共有 " + pool.length + " 題（不同版本混合出題）。系統會優先出你沒練過的題目，並混入約 25% 的錯題複習。"
+      + (setupExamMode === "mock" ? "模擬考會整卷計時，交卷後才看解析。" : "練習模式答完一題就會馬上告訴你對錯。")
     : "";
   $("btn-start").disabled = !setupQmode;
+}
+
+
+/* ---------- v1.6.0 考前批：每日小任務／護眼／朗讀／即時回饋 ---------- */
+/* 每日小任務＋考前兩週排程：日期邏輯抽成純函式（可注入日期與 settings 測試）。
+ * 排程內（預設 2026-12-29～2027-01-11）逐日一到兩科、四科輪替；
+ * 排程最後一天（1/11）只整理重點、以錯題為主；排程外是一般每日小任務
+ * （同樣輪替兩科）。起訖與每日科目由老師後台 settings 調整。 */
+const DAILY_DEFAULT_CYCLE = [["國語", "數學"], ["自然", "社會"], ["數學", "自然"], ["社會", "國語"]];
+function parseDateStr(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || "").trim());
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(ms);
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return null;
+  return ms;
+}
+function addDaysStr(dateStr, days) {
+  const ms = parseDateStr(dateStr);
+  if (ms === null) return dateStr;
+  const d = new Date(ms + days * 86400000);
+  return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0");
+}
+/* 老師設定格式：一行一天（或用 ; 分隔），科目用＋、，分隔；只認四科、每天最多兩科 */
+function parseDailyScheduleSubjects(raw) {
+  const days = String(raw || "").split(/[\n;；]+/).map(line =>
+    line.split(/[＋+、,，/／\s]+/).map(x => x.trim()).filter(x => SUBJECTS.includes(x))
+      .filter((x, i, a) => a.indexOf(x) === i).slice(0, 2)
+  ).filter(day => day.length);
+  return days.length ? days : DAILY_DEFAULT_CYCLE.map(d => d.slice());
+}
+function dailyPlanForDate(dateInput, settingsOverride) {
+  const get = (k) => (settingsOverride && settingsOverride[k] !== undefined) ? settingsOverride[k] : getSetting(k);
+  let dateStr = "";
+  if (typeof dateInput === "string" && parseDateStr(dateInput.slice(0, 10)) !== null) dateStr = dateInput.slice(0, 10);
+  else if (dateInput instanceof Date && !isNaN(dateInput.getTime())) dateStr = localDateStr(dateInput);
+  else dateStr = todayStr();
+  let start = String(get("daily_schedule_start") || "").trim();
+  let end = String(get("daily_schedule_end") || "").trim();
+  if (parseDateStr(start) === null) start = SETTINGS_DEFAULTS.daily_schedule_start;
+  if (parseDateStr(end) === null) end = SETTINGS_DEFAULTS.daily_schedule_end;
+  if (parseDateStr(start) > parseDateStr(end)) { const t = start; start = end; end = t; }
+  let count = parseInt(get("daily_task_count"), 10);
+  if (!Number.isFinite(count)) count = 10;
+  count = Math.max(5, Math.min(30, count));
+  const cycle = parseDailyScheduleSubjects(get("daily_schedule_subjects"));
+  const inSchedule = dateStr >= start && dateStr <= end;
+  const isFinalReview = inSchedule && dateStr === end;
+  let subjects;
+  if (isFinalReview) subjects = [];
+  else if (inSchedule) {
+    const idx = Math.round((parseDateStr(dateStr) - parseDateStr(start)) / 86400000);
+    subjects = cycle[idx % cycle.length].slice();
+  } else {
+    const ordinal = Math.floor(parseDateStr(dateStr) / 86400000);
+    subjects = cycle[((ordinal % cycle.length) + cycle.length) % cycle.length].slice();
+  }
+  return { date: dateStr, start, end, inSchedule, isFinalReview, subjects, count,
+    label: isFinalReview ? "整理重點（錯題為主）" : subjects.join("＋") };
+}
+function dailyDoneKey(cls, name) { return "ppq_daily_" + cls + "_" + name; }
+function loadDailyDone(cls, name) {
+  try { return JSON.parse(localStorage.getItem(dailyDoneKey(cls, name)) || "{}"); } catch (e) { return {}; }
+}
+/* 完成狀態只存本機，並以學生身分（班級＋姓名）分開，共用裝置不串 */
+function markDailyDone(cls, name, dateStr, info) {
+  const all = loadDailyDone(cls, name);
+  all[dateStr] = { doneAt: new Date().toISOString(), total: info.total, correct: info.correct,
+    subjects: info.subjects || [], finalReview: !!info.finalReview };
+  try { localStorage.setItem(dailyDoneKey(cls, name), JSON.stringify(all)); } catch (e) {}
+  return all[dateStr];
+}
+function renderDailyCard(store) {
+  const card = $("daily-card");
+  if (!card || !currentUser) return;
+  const plan = dailyPlanForDate(new Date());
+  const done = loadDailyDone(currentUser.class, currentUser.name)[plan.date];
+  const title = $("daily-title"), desc = $("daily-desc"), btn = $("btn-daily"), sub = $("daily-sub");
+  if (title) title.textContent = done ? "✅ 今天的小任務完成了" : "🌞 今天的小任務";
+  const subjectsText = plan.isFinalReview ? "整理重點（錯題為主）" : plan.subjects.join("＋");
+  if (desc) {
+    desc.textContent = done
+      ? getSetting("copy_daily_done")
+      : (plan.isFinalReview ? getSetting("copy_daily_final")
+        : getSetting("copy_daily_task").replace("{subjects}", subjectsText).replace("{count}", String(plan.count)));
+  }
+  if (sub) {
+    let t = plan.date.slice(5).replace("-", "/") + " · " + subjectsText + " · " + plan.count + " 題";
+    if (plan.inSchedule && !plan.isFinalReview) {
+      const tomorrow = dailyPlanForDate(addDaysStr(plan.date, 1));
+      t += "　明天：" + tomorrow.label;
+    }
+    if (done) t += "　今天答對 " + done.correct + "／" + done.total + " 題";
+    sub.textContent = t;
+  }
+  if (btn) btn.textContent = done ? "再練一次小任務" : "開始今天的小任務 🚀";
+  card.classList.remove("hidden");
+}
+/* 每日配題：沿用 takeFromPool（錯題約 25%＋未練優先）；最後一天以錯題為主 */
+function buildDailySet(plan, store) {
+  const count = plan.count;
+  if (plan.isFinalReview) {
+    const wrongIds = shuffle(Object.keys(store.wrong || {}).filter(qid => QUESTIONS.some(q => q.id === qid)));
+    const take = wrongIds.slice(0, count);
+    if (take.length < count) {
+      const taken = new Set(take);
+      const fresh = shuffle(QUESTIONS.filter(q => !taken.has(q.id) && !store.practiced[q.id]));
+      take.push(...fresh.slice(0, count - take.length).map(q => q.id));
+    }
+    if (take.length < count) {
+      const taken = new Set(take);
+      const rest = shuffle(QUESTIONS.filter(q => !taken.has(q.id)));
+      take.push(...rest.slice(0, count - take.length).map(q => q.id));
+    }
+    return shuffle(take);
+  }
+  const subjects = plan.subjects.length ? plan.subjects : SUBJECTS.slice(0, 2);
+  const base = Math.floor(count / subjects.length);
+  let extra = count - base * subjects.length;
+  const qids = [];
+  for (const sub of subjects) {
+    const n = base + (extra > 0 ? 1 : 0);
+    if (extra > 0) extra--;
+    const pool = QUESTIONS.filter(q => q.subject === sub);
+    qids.push(...takeFromPool(pool, store, n).map(q => q.id));
+  }
+  const uniq = [...new Set(qids)];
+  if (uniq.length < count) {
+    const taken = new Set(uniq);
+    const pool = QUESTIONS.filter(q => subjects.includes(q.subject) && !taken.has(q.id));
+    uniq.push(...takeFromPool(pool, store, count - uniq.length).map(q => q.id));
+  }
+  return shuffle(uniq);
+}
+function startDailyTask() {
+  if (guardMustChangePassword()) return;
+  if (startGuard()) return;
+  const plan = dailyPlanForDate(new Date());
+  const saved = loadSession();
+  if (saved && saved.mode === "daily" && saved.dailyDate === plan.date && saved.qids && saved.qids.length) {
+    resumeSession(); return; // 今天的小任務做到一半：接著做，不重抽、不覆蓋
+  }
+  if (saved && saved.qids && saved.qids.length) {
+    if (!confirm("你有一份練習還沒做完。開始今天的小任務會把那份進度換掉，要繼續嗎？")) { lastStartAt = 0; return; }
+  }
+  const store = getStore(currentUser.class, currentUser.name);
+  const qids = buildDailySet(plan, store);
+  if (!qids.length) { alert("今天的小任務沒有題目，先選一科練習吧！"); return; }
+  session = { mode: "daily", examMode: "practice", subject: "每日小任務", qmode: "mixed",
+    dailyDate: plan.date, dailySubjects: plan.subjects.slice(), dailyFinal: plan.isFinalReview,
+    qids, answers: {}, locked: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
+  saveSession();
+  show("practice");
+  armPracticeHistory();
+  eyeOnEnterPractice();
+  renderQuestion();
+  startTimer();
+  sClick();
+}
+
+/* 護眼提醒：連續練題約 20 分鐘溫和提醒望遠 20 秒；不中斷作答（橫幅非彈窗），
+ * 關閉後至少再 20 分鐘才可能再提醒。計時可注入時間測試。 */
+const EYE_REST_MS = 20 * 60 * 1000;
+let eyeState = { continuousStart: null, lastPracticeAt: null, shownAt: null, dismissedAt: null, visible: false };
+function eyeRestDue(state, now) {
+  if (!state || !state.continuousStart || state.visible) return false;
+  const base = (state.dismissedAt && state.dismissedAt > state.continuousStart)
+    ? state.dismissedAt : state.continuousStart;
+  return (now - base) >= EYE_REST_MS;
+}
+function eyeOnEnterPractice(now) {
+  now = now || Date.now();
+  const gap = eyeState.lastPracticeAt ? now - eyeState.lastPracticeAt : 0;
+  if (!eyeState.continuousStart || gap > 5 * 60 * 1000) {
+    eyeState = { continuousStart: now, lastPracticeAt: now, shownAt: null, dismissedAt: null, visible: false };
+    const b = $("eye-banner"); if (b) b.classList.add("hidden");
+  } else {
+    eyeState.lastPracticeAt = now;
+  }
+}
+function eyeOnLeavePractice(now) { eyeState.lastPracticeAt = now || Date.now(); }
+function maybeShowEyeReminder(now) {
+  now = now || Date.now();
+  if (!eyeState.continuousStart) return false;
+  eyeState.lastPracticeAt = now;
+  if (!eyeRestDue(eyeState, now)) return false;
+  eyeState.visible = true;
+  eyeState.shownAt = now;
+  const b = $("eye-banner"), t = $("eye-banner-text");
+  if (t) t.textContent = "🌿 " + getSetting("copy_eye_rest");
+  if (b) b.classList.remove("hidden");
+  updateScrollLock();
+  return true;
+}
+function dismissEyeReminder(now) {
+  eyeState.visible = false;
+  eyeState.dismissedAt = now || Date.now();
+  const b = $("eye-banner"); if (b) b.classList.add("hidden");
+  updateScrollLock();
+}
+
+/* 朗讀鈕（TTS）：題目＋選項，zh-TW；無語音環境隱藏按鈕優雅降級 */
+function stripForTts(text) {
+  let t = String(text || "");
+  t = t.replace(/<img[^>]*alt="([^"]*)"[^>]*>/gi, "（$1）");
+  t = t.replace(/<img[^>]*>/gi, "（圖片）");
+  t = t.replace(/\[圖\]/g, "（圖片）");
+  t = t.replace(/<[^>]+>/g, " ");
+  t = t.replace(/data:image\/[^\s"']+/g, "（圖片）");
+  t = t.replace(/https?:\/\/[^\s"']+/g, " ");
+  t = t.replace(/&nbsp;/g, " ").replace(/&amp;/g, "和").replace(/&lt;/g, "小於")
+       .replace(/&gt;/g, "大於").replace(/&quot;/g, "").replace(/&#39;/g, "");
+  t = t.replace(/＋/g, "加").replace(/－/g, "減").replace(/×/g, "乘").replace(/÷/g, "除")
+       .replace(/＝/g, "等於").replace(/＜/g, "小於").replace(/＞/g, "大於")
+       .replace(/○/g, "圈").replace(/╳/g, "叉");
+  return t.replace(/\s+/g, " ").trim();
+}
+function ttsTextForQuestion(q, order) {
+  if (!q) return "";
+  const kind = qKind(q);
+  let text = "題目：" + stripForTts(q.stem) + "。";
+  if (kind === "tf") {
+    text += "選項：圈，是；叉，不是。";
+  } else {
+    const ord = (kind === "choice" || kind === "multi") && order ? order : q.options.map((_, i) => i);
+    const labels = ["第一個選項", "第二個選項", "第三個選項", "第四個選項", "第五個選項", "第六個選項"];
+    ord.forEach((oi, di) => {
+      text += (labels[di] || ("選項" + (di + 1))) + "：" + stripForTts(q.options[oi]) + "。";
+    });
+  }
+  return text;
+}
+function ttsSupported() {
+  return typeof window !== "undefined" && "speechSynthesis" in window
+    && typeof SpeechSynthesisUtterance !== "undefined";
+}
+function pickZhVoice() {
+  if (!ttsSupported() || !window.speechSynthesis.getVoices) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const norm = (v) => String(v.lang || "").replace("_", "-").toLowerCase();
+  return voices.find(v => norm(v) === "zh-tw") || voices.find(v => norm(v).startsWith("zh")) || null;
+}
+function stopTts() {
+  try { if (ttsSupported()) window.speechSynthesis.cancel(); } catch (e) {}
+}
+function speakQuestion() {
+  if (!ttsSupported()) return false;
+  const synth = window.speechSynthesis;
+  if (synth.speaking || synth.pending) { stopTts(); return false; } // 連點＝停止，不疊音
+  if (!session) return false;
+  const q = currentQ();
+  if (!q) return false;
+  const text = ttsTextForQuestion(q, displayOrderFor(q));
+  if (!text) return false;
+  stopTts();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = "zh-TW";
+  utter.rate = 0.95;
+  const voice = pickZhVoice();
+  if (voice) utter.voice = voice;
+  synth.speak(utter);
+  return true;
+}
+if (typeof window !== "undefined" && "speechSynthesis" in window
+    && window.speechSynthesis && window.speechSynthesis.addEventListener) {
+  try {
+    window.speechSynthesis.addEventListener("voiceschanged", () => {
+      const b = $("btn-tts");
+      if (b) b.classList.toggle("hidden", !ttsSupported());
+    });
+  } catch (e) {}
+}
+
+/* 即時回饋 C 案：練習模式答完一題立刻顯示對錯＋一句話解析、答案鎖定；
+ * 模擬考模式整卷計時、交卷才看解析。舊暫停進度無 examMode 視為練習模式。 */
+function sessionExamMode(s) { return (s && s.examMode === "mock") ? "mock" : "practice"; }
+function isInstantFeedback() { return !!session && sessionExamMode(session) === "practice"; }
+function isAnswerLocked(qid) { return !!(session && session.locked && session.locked[qid]); }
+function firstSentence(text) {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  const m = /^[^。！？!?]*[。！？!?]/.exec(t);
+  const one = m ? m[0] : t;
+  return one.length > 140 ? one.slice(0, 140) + "…" : one;
+}
+function currentAnswerCorrect(q) {
+  const order = session && session.optOrder ? session.optOrder[q.id] : null;
+  return checkAnswer(q, toOriginalAnswer(q, session.answers[q.id], order));
+}
+function lockAnswer(q, opts) {
+  if (!isInstantFeedback() || isAnswerLocked(q.id)) return false;
+  if (!isFullyAnswered(q, session.answers[q.id])) return false;
+  if (!session.locked) session.locked = {};
+  session.locked[q.id] = true;
+  saveSession();
+  if (currentAnswerCorrect(q)) sCorrect(); else sWrong();
+  if (!opts || opts.render !== false) renderQuestion();
+  return true;
+}
+function checkAnswerNow() {
+  if (!session) return;
+  const q = currentQ();
+  if (!q) return;
+  if (!isFullyAnswered(q, session.answers[q.id])) {
+    $("q-hint").textContent = "⚠️ 這一題還沒作答喔！";
+    sWrong();
+    return;
+  }
+  lockAnswer(q);
+}
+function feedbackHtml(q) {
+  const ok = currentAnswerCorrect(q);
+  const order = session && session.optOrder ? session.optOrder[q.id] : null;
+  const expl = firstSentence(q.explanation);
+  return `<div class="feedback-title">${ok ? "✅ 答對了，好棒！" : "💪 這題答錯了，沒關係，看看正確答案。"}</div>`
+    + `<div class="feedback-ans">正確答案：${formatCorrectAnswer(q, order)}</div>`
+    + (expl ? `<div class="feedback-expl">💡 ${escapeHtml(expl)}</div>` : "");
+}
+function timerLabelText(elapsedSec) {
+  return (session && sessionExamMode(session) === "mock" ? "📝 模擬考時間：" : "作答時間：") + fmtTime(elapsedSec);
 }
 
 /* ---------- 練習 ---------- */
@@ -1472,11 +1826,12 @@ function startPractice() {
   if (!setupQmode) return;
   const qids = buildSet(setupSubject, setupQmode, setupCount);
   if (!qids.length) { alert("這個模式沒有題目"); return; }
-  session = { mode: "practice", subject: setupSubject, qmode: setupQmode,
-    qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
+  session = { mode: "practice", examMode: setupExamMode, subject: setupSubject, qmode: setupQmode,
+    qids, answers: {}, locked: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
   armPracticeHistory();
+  eyeOnEnterPractice();
   renderQuestion();
   startTimer();
   sClick();
@@ -1489,11 +1844,12 @@ function startWrongPractice() {
   if (!ids.length) { alert("錯題本是空的，先去練習吧！"); return; }
   const qids = ids.slice(0, 20);
   const first = QUESTIONS.find(q => q.id === qids[0]);
-  session = { mode: "wrong", subject: first ? first.subject : "", qmode: first ? qTypeGroup(first) : "",
-    qids, answers: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
+  session = { mode: "wrong", examMode: "practice", subject: first ? first.subject : "", qmode: first ? qTypeGroup(first) : "",
+    qids, answers: {}, locked: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
   saveSession();
   show("practice");
   armPracticeHistory();
+  eyeOnEnterPractice();
   renderQuestion();
   startTimer();
   sClick();
@@ -1515,15 +1871,22 @@ function pauseSession() {
   session.elapsed += Math.floor((Date.now() - session.startTs) / 1000);
   saveSession();
   stopTimer();
+  stopTts();
+  eyeOnLeavePractice();
   renderHome();
 }
 function resumeSession() {
   const saved = loadSession();
   if (!saved) return;
   session = saved;
+  // 舊暫停進度相容：無 examMode 視為練習模式、無 locked 視為尚未鎖定
+  session.examMode = sessionExamMode(session);
+  if (!session.locked) session.locked = {};
+  if (!session.answers) session.answers = {};
   session.startTs = Date.now();
   show("practice");
   armPracticeHistory();
+  eyeOnEnterPractice();
   renderQuestion();
   startTimer();
   sClick();
@@ -1534,6 +1897,8 @@ function cancelSession() {
   if (!session) return;
   if (!confirm("確定取消這次練習嗎？\n\n這次不算成績，作答會清除。想休息一下可以先按「暫停」，回來再繼續。")) return;
   stopTimer();
+  stopTts();
+  eyeOnLeavePractice();
   session = null;
   clearSession();
   sClick();
@@ -1549,10 +1914,23 @@ function sessionQmode(s) {
 function restartSession() {
   if (!session) return;
   if (!confirm("要重新開始這份練習嗎？目前的作答會清除。")) return;
+  stopTts();
   const mode = session.mode, subject = session.subject, qmode = sessionQmode(session);
+  const examMode = sessionExamMode(session);
+  lastStartAt = 0; // 重新開始不被開始防連點擋下
   if (mode === "wrong") { startWrongPractice(); return; }
-  const qids = buildSet(subject, qmode, session.qids.length);
-  session = { mode, subject, qmode, qids, answers: {}, index: 0, elapsed: 0, startTs: Date.now() };
+  if (mode === "daily") {
+    const plan = dailyPlanForDate(session.dailyDate || new Date());
+    const store = getStore(currentUser.class, currentUser.name);
+    const qids = buildDailySet(plan, store);
+    session = { mode, examMode: "practice", subject, qmode,
+      dailyDate: plan.date, dailySubjects: plan.subjects.slice(), dailyFinal: plan.isFinalReview,
+      qids, answers: {}, locked: {}, optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
+  } else {
+    const qids = buildSet(subject, qmode, session.qids.length);
+    session = { mode, examMode, subject, qmode, qids, answers: {}, locked: {},
+      optOrder: buildOptOrder(qids), index: 0, elapsed: 0, startTs: Date.now() };
+  }
   saveSession();
   renderQuestion();
   startTimer();
@@ -1563,7 +1941,8 @@ function startTimer() {
     if (!session) return;
     const el = session.elapsed + Math.floor((Date.now() - session.startTs) / 1000);
     const t = $("timer-label");
-    if (t) t.textContent = "作答時間：" + fmtTime(el);
+    if (t) t.textContent = timerLabelText(el);
+    maybeShowEyeReminder(Date.now());
   }, 1000);
 }
 function stopTimer() { if (timerId) { clearInterval(timerId); timerId = null; } }
@@ -1673,19 +2052,32 @@ function closeLightbox() { $("lightbox").classList.add("hidden"); }
 function currentQ() {
   return QUESTIONS.find(q => q.id === session.qids[session.index]);
 }
+let lastRenderedQid = "";
 function renderQuestion() {
   const q = currentQ();
   if (!q) return;
+  if (q.id !== lastRenderedQid) { stopTts(); lastRenderedQid = q.id; } // 切題停止朗讀
   const kind = qKind(q);
   const ans = session.answers[q.id];
+  const locked = isAnswerLocked(q.id);
   $("progress-fill").style.width = ((session.index) / session.qids.length * 100) + "%";
   $("progress-label").textContent = "第 " + (session.index + 1) + " / " + session.qids.length + " 題";
   const el = session.elapsed + Math.floor((Date.now() - session.startTs) / 1000);
-  $("timer-label").textContent = "作答時間：" + fmtTime(el);
+  $("timer-label").textContent = timerLabelText(el);
   const tag = $("q-subject");
   tag.textContent = q.subject;
   tag.className = "tag sub-" + q.subject;
   $("q-version").textContent = QTYPE_LABEL[qTypeGroup(q)] + " · " + q.exam;
+  const modeBadge = $("q-mode-badge");
+  if (modeBadge) {
+    modeBadge.textContent = session.mode === "daily" ? "🌞 每日小任務"
+      : sessionExamMode(session) === "mock" ? "📝 模擬考" : "🌱 練習模式";
+    modeBadge.className = "tag mode-badge" + (sessionExamMode(session) === "mock" ? " mock" : "");
+  }
+  const ttsBtn = $("btn-tts");
+  if (ttsBtn) ttsBtn.classList.toggle("hidden", !ttsSupported());
+  const eyeB = $("eye-banner");
+  if (eyeB) eyeB.classList.toggle("hidden", !eyeState.visible);
   $("q-stem").innerHTML = renderRich(q.stem, q);
   const box = $("q-options");
   box.innerHTML = "";
@@ -1693,25 +2085,33 @@ function renderQuestion() {
   const stemImgCount = (q.stem.match(/\[圖\]/g) || []).length;
   const richOpts = renderRichOpts(q.options, q, stemImgCount);
   if (kind === "tf") {
-    hint.textContent = "請判斷對或錯，點一下答案。";
+    hint.textContent = locked ? "" : "請判斷對或錯，點一下答案。";
     ["○", "╳"].forEach(sym => {
       const b = document.createElement("button");
       b.className = "opt-btn" + (ans === sym ? " selected" : "");
+      b.dataset.sym = sym;
       b.style.fontSize = "1.6em"; b.style.textAlign = "center";
       b.textContent = sym === "○" ? "○ 是" : "╳ 不是";
-      b.onclick = () => { session.answers[q.id] = sym; saveSession(); sClick(); renderQuestion(); };
+      b.onclick = () => {
+        if (isAnswerLocked(q.id)) return;
+        session.answers[q.id] = sym; saveSession();
+        if (!lockAnswer(q, { render: false })) sClick();
+        renderQuestion();
+      };
       box.appendChild(b);
     });
   } else if (kind === "multi") {
-    hint.textContent = "這是複選題，可以選一個以上，選完按「下一題」。";
+    hint.textContent = locked ? "" : "這是複選題，可以選一個以上，選完按「看答案」。";
     const sel = Array.isArray(ans) ? ans.slice() : [];
     const order = displayOrderFor(q) || q.options.map((_, i) => i);
     order.forEach((oi, di) => {
       const sym = OPT_SYMS[di];
       const b = document.createElement("button");
       b.className = "opt-btn" + (sel.includes(sym) ? " selected" : "");
+      b.dataset.sym = sym;
       b.innerHTML = `<span class="opt-mark mark-${di}">${OPT_MARKS[di]} ${sym}</span>` + richOpts[oi];
       b.onclick = () => {
+        if (isAnswerLocked(q.id)) return;
         const cur = Array.isArray(session.answers[q.id]) ? session.answers[q.id].slice() : [];
         const at = cur.indexOf(sym);
         if (at >= 0) cur.splice(at, 1); else cur.push(sym);
@@ -1720,14 +2120,16 @@ function renderQuestion() {
       box.appendChild(b);
     });
   } else if (kind === "ordering") {
-    hint.textContent = "按事件發生的先後順序，依序點選（點一下可以取消）。";
+    hint.textContent = locked ? "" : "按事件發生的先後順序，依序點選（點一下可以取消），排完按「看答案」。";
     const seq = Array.isArray(ans) ? ans.slice() : [];
     q.options.forEach((opt, i) => {
       const rank = seq.indexOf(i);
       const b = document.createElement("button");
       b.className = "opt-btn" + (rank >= 0 ? " selected" : "");
+      b.dataset.index = String(i);
       b.innerHTML = (rank >= 0 ? `<span class="opt-rank">${rank + 1}</span>` : "") + richOpts[i];
       b.onclick = () => {
+        if (isAnswerLocked(q.id)) return;
         let cur = Array.isArray(session.answers[q.id]) ? session.answers[q.id].slice() : [];
         const at = cur.indexOf(i);
         if (at >= 0) cur.splice(at, 1); else cur.push(i);
@@ -1736,7 +2138,7 @@ function renderQuestion() {
       box.appendChild(b);
     });
   } else if (kind === "double") {
-    hint.textContent = "這一題有兩個小題，每個小題各選一個答案。";
+    hint.textContent = locked ? "" : "這一題有兩個小題，每個小題各選一個答案，選完按「看答案」。";
     const cur = Array.isArray(ans) ? ans.slice() : ["", ""];
     const choiceSyms = ["①", "②"];
     [2, 3].forEach((oi, sub) => {
@@ -1746,8 +2148,11 @@ function renderQuestion() {
       choiceSyms.forEach(sym => {
         const b = document.createElement("button");
         b.className = "opt-btn" + (cur[sub] === sym ? " selected" : "");
+        b.dataset.sym = sym;
+        b.dataset.sub = String(sub);
         b.innerHTML = richOpts[sym === "①" ? 0 : 1];
         b.onclick = () => {
+          if (isAnswerLocked(q.id)) return;
           let a = Array.isArray(session.answers[q.id]) ? session.answers[q.id].slice() : ["", ""];
           a[sub] = sym;
           session.answers[q.id] = a; saveSession(); sClick(); renderQuestion();
@@ -1762,13 +2167,68 @@ function renderQuestion() {
       const sym = OPT_SYMS[di];
       const b = document.createElement("button");
       b.className = "opt-btn" + (ans === sym ? " selected" : "");
+      b.dataset.sym = sym;
       b.innerHTML = `<span class="opt-mark mark-${di}">${OPT_MARKS[di]} ${sym}</span>` + richOpts[oi];
-      b.onclick = () => { session.answers[q.id] = sym; saveSession(); sClick(); renderQuestion(); };
+      b.onclick = () => {
+        if (isAnswerLocked(q.id)) return;
+        session.answers[q.id] = sym; saveSession();
+        if (!lockAnswer(q, { render: false })) sClick();
+        renderQuestion();
+      };
       box.appendChild(b);
     });
   }
+  /* 即時回饋鎖定後：選項不可改，正確選項綠色、選錯的紅色 */
+  if (locked) {
+    const order = session.optOrder ? session.optOrder[q.id] : null;
+    const ok = currentAnswerCorrect(q);
+    box.querySelectorAll(".opt-btn").forEach(b => {
+      b.disabled = true;
+      b.classList.add("locked");
+      if (kind === "ordering") {
+        b.classList.add(ok ? "opt-correct" : "opt-wrong");
+      } else if (kind === "double") {
+        const sub = Number(b.dataset.sub || 0);
+        if (b.dataset.sym === q.answer[sub]) b.classList.add("opt-correct");
+        else if (b.classList.contains("selected")) b.classList.add("opt-wrong");
+      } else {
+        let correctSyms;
+        if (kind === "tf") correctSyms = [q.answer];
+        else if (kind === "multi") correctSyms = q.answer.map(sym => OPT_SYMS[order ? order.indexOf(OPT_SYMS.indexOf(sym)) : OPT_SYMS.indexOf(sym)]);
+        else correctSyms = [OPT_SYMS[order ? order.indexOf(OPT_SYMS.indexOf(q.answer)) : OPT_SYMS.indexOf(q.answer)]];
+        if (correctSyms.includes(b.dataset.sym)) b.classList.add("opt-correct");
+        else if (b.classList.contains("selected")) b.classList.add("opt-wrong");
+      }
+    });
+  }
+  /* 回饋區：鎖定後顯示對錯＋正確答案＋一句話解析；
+   * 複選／排序／雙小題還沒鎖定時，給「我選好了，看答案」按鈕 */
+  const fb = $("q-feedback");
+  if (fb) {
+    if (locked) {
+      fb.className = "q-feedback " + (currentAnswerCorrect(q) ? "correct" : "wrong");
+      fb.innerHTML = feedbackHtml(q);
+      // 回饋不要被底部交卷列遮住：捲到看得到的地方（只捲一點點）
+      try { if (fb.scrollIntoView) fb.scrollIntoView({ block: "nearest" }); } catch (e) {}
+    } else if (isInstantFeedback() && isFullyAnswered(q, ans)
+        && (kind === "multi" || kind === "ordering" || kind === "double")) {
+      fb.className = "q-feedback check";
+      fb.innerHTML = "";
+      const cb = document.createElement("button");
+      cb.className = "btn btn-primary btn-block";
+      cb.id = "btn-check-answer";
+      cb.textContent = "✓ 我選好了，看答案";
+      cb.onclick = () => checkAnswerNow();
+      fb.appendChild(cb);
+    } else {
+      fb.className = "q-feedback hidden";
+      fb.innerHTML = "";
+    }
+  }
   $("btn-prev").disabled = session.index === 0;
-  $("btn-next").textContent = session.index === session.qids.length - 1 ? "交卷 ✅" : "下一題 →";
+  const needCheck = isInstantFeedback() && !locked && isFullyAnswered(q, ans);
+  $("btn-next").textContent = needCheck ? "看答案 👀"
+    : session.index === session.qids.length - 1 ? "交卷 ✅" : "下一題 →";
   const answeredEl = $("answered-label");
   if (answeredEl) answeredEl.textContent = "已答 " + answeredCount() + "／" + session.qids.length + " 題";
   updateScrollLock(); // 題目換了、高度變了，重算一次滾動鎖定
@@ -1783,6 +2243,7 @@ function navGuard() {
 function prevQuestion() {
   if (!session || session.index === 0) return;
   if (navGuard()) return;
+  stopTts();
   session.index--; saveSession(); sClick(); renderQuestion();
 }
 function nextQuestion() {
@@ -1799,6 +2260,9 @@ function nextQuestion() {
     sWrong();
     return;
   }
+  // 練習模式：還沒看答案就按下一題，先顯示對錯並鎖定，再按一次才前進（連點防跳題）
+  if (isInstantFeedback() && !isAnswerLocked(q.id)) { lockAnswer(q); return; }
+  stopTts();
   sClick();
   if (session.index === session.qids.length - 1) finishSession();
   else { session.index++; saveSession(); renderQuestion(); }
@@ -1814,6 +2278,8 @@ function finishSession() {
 }
 function finishSessionImpl() {
   stopTimer();
+  stopTts();
+  eyeOnLeavePractice();
   session.elapsed += Math.floor((Date.now() - session.startTs) / 1000);
   const store = getStore(currentUser.class, currentUser.name);
   let correct = 0, bestRun = 0, run = 0;
@@ -1850,10 +2316,16 @@ function finishSessionImpl() {
   store.bestStreak = Math.max(store.bestStreak, bestRun);
   const newBadges = [];
   const newRecord = { id: newUuid(), date: todayStr(), subject: session.subject, qmode: session.qmode,
-    total: session.qids.length, correct, seconds: session.elapsed, mode: session.mode };
+    total: session.qids.length, correct, seconds: session.elapsed, mode: session.mode,
+    examMode: sessionExamMode(session) };
+  if (session.mode === "daily" && session.dailyDate) {
+    markDailyDone(currentUser.class, currentUser.name, session.dailyDate,
+      { total: session.qids.length, correct, subjects: session.dailySubjects || [],
+        finalReview: session.dailyFinal });
+  }
   // Ghost Mode：跟「上次的自己」比（只比較同科目＋同題型的上一次練習，不跟別人比）
   let ghostText = "";
-  if (session.mode === "practice") {
+  if (session.mode === "practice" && sessionExamMode(session) === "practice") {
     const prev = [...store.records].reverse().find(r => r.subject === session.subject && (r.qmode || "choice") === session.qmode);
     if (!prev) ghostText = "第一次練這個組合，好的開始！";
     else if (correct > prev.correct) ghostText = "比上次多答對 " + (correct - prev.correct) + " 題，進步了！";
@@ -1871,7 +2343,9 @@ function finishSessionImpl() {
   // 雲端同步（不阻塞畫面；離線時先排入待上傳佇列）
   cloudPersistPractice(currentUser.class, currentUser.name, currentUser.seat, newRecord, wrongChanged, clearedQids);
   clearSession();
-  const modeLabel = session.mode === "wrong" ? "錯題複習" : sessionLabel(session);
+  const modeLabel = session.mode === "wrong" ? "錯題複習"
+    : session.mode === "daily" ? "每日小任務" + (session.dailySubjects && session.dailySubjects.length ? "（" + session.dailySubjects.join("＋") + "）" : "（整理重點）")
+    : sessionLabel(session) + (sessionExamMode(session) === "mock" ? "・模擬考" : "・練習模式");
   const totalQ = session.qids.length;
   session = null;
   if (pct >= 90) sCorrect(); else if (pct >= 50) { beep(660, 0.15); } else sWrong();
@@ -2209,6 +2683,50 @@ function renderTeacherSynclog() {
     : "目前沒有同步紀錄。") + "</div>";
   el.innerHTML = html;
 }
+/* 考前提醒清單（v1.6.0）：還沒練／久沒練一鍵產生溫和訊息並複製，
+ * 不顯示成績、不排名。clipboard 失敗時給可手動複製的文字框。 */
+let teacherIdleLists = { never: [], idle: [] };
+function buildTeacherReminderMessage(never, idle, template) {
+  const names = [...(never || []), ...(idle || [])]
+    .map(x => x.class + "班 " + x.name).join("、");
+  if (!names) {
+    return "各位家長好～期末考快到了，全班同學最近都有練習，很棒！這幾天陪孩子練個 5 到 10 題就好，慢慢複習、早點休息，我們一起穩穩準備，謝謝大家！";
+  }
+  const tpl = template || getSetting("copy_teacher_reminder");
+  let msg = tpl.replace("{names}", names).replace("{count}", String((never || []).length + (idle || []).length));
+  if (!tpl.includes("{names}")) msg += "\n還沒開始或好久沒練的孩子：" + names + "。";
+  return msg;
+}
+function generateTeacherReminder() {
+  const msg = buildTeacherReminderMessage(teacherIdleLists.never, teacherIdleLists.idle);
+  const wrap = $("teacher-reminder-wrap"), ta = $("teacher-reminder-text"), st = $("teacher-reminder-status");
+  if (wrap) wrap.classList.remove("hidden");
+  if (ta) ta.value = msg;
+  if (st) st.textContent = "";
+  return msg;
+}
+async function copyTeacherReminder() {
+  const ta = $("teacher-reminder-text"), st = $("teacher-reminder-status");
+  const msg = (ta && ta.value.trim()) ? ta.value : generateTeacherReminder();
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("no clipboard");
+    await navigator.clipboard.writeText(msg);
+    if (st) st.textContent = "✅ 已複製，可以貼到班級群組了。";
+    return true;
+  } catch (e) {
+    const wrap = $("teacher-reminder-wrap");
+    if (wrap) wrap.classList.remove("hidden");
+    if (ta) { ta.focus(); ta.select(); }
+    if (st) st.textContent = "這個瀏覽器不能自動複製，請在上面文字框全選後複製（長按或 Ctrl+C）。";
+    return false;
+  }
+}
+async function generateAndCopyTeacherReminder() {
+  return runOnce("teacher-reminder", $("btn-teacher-reminder"), async () => {
+    generateTeacherReminder();
+    await copyTeacherReminder();
+  });
+}
 /* 誰還沒練：0 次練習／超過 7 天沒練 */
 function renderTeacherIdle(records) {
   const el = $("teacher-idle");
@@ -2221,6 +2739,7 @@ function renderTeacherIdle(records) {
     const last = recs.map(r => r.date).sort().pop();
     if (last < weekAgo) idle.push({ ...s, last });
   }
+  teacherIdleLists = { never, idle };
   const capsule = (label, sub) => `<span class="capsule">${escapeHtml(label)}${sub ? `<span class="capsule-sub">${escapeHtml(sub)}</span>` : ""}</span>`;
   let html = "<div class='card'><b>還沒練過（" + never.length + " 位）：</b>"
     + (never.length
@@ -2230,6 +2749,14 @@ function renderTeacherIdle(records) {
     + (idle.length
       ? `<div class="capsule-wrap">${idle.map(s => capsule(s.class + "班 " + s.name, "上次 " + s.last)).join("")}</div>`
       : "<br>沒有人，大家最近都有練。") + "</div>";
+  html += `<div class="card"><b>💌 考前提醒訊息</b>
+    <p class="muted small">一鍵產生溫和提醒（只列還沒練／久沒練的孩子，不顯示成績、不排名），複製後貼到班級群組。文字可以先改再複製。</p>
+    <div class="btn-row"><button class="btn btn-primary" id="btn-teacher-reminder" onclick="generateAndCopyTeacherReminder()">產生並複製提醒訊息</button></div>
+    <div id="teacher-reminder-wrap" class="hidden">
+      <textarea id="teacher-reminder-text" rows="5"></textarea>
+      <div class="btn-row"><button class="btn btn-ghost" onclick="copyTeacherReminder()">複製上面文字</button></div>
+      <p class="muted small" id="teacher-reminder-status"></p>
+    </div></div>`;
   el.innerHTML = html;
 }
 /* 學生回報清單（雲端＋本機待上傳；已處理標記存在老師這台裝置） */
@@ -2267,6 +2794,15 @@ function fillCopySettings() {
   set("copy-report-thanks", getSetting("copy_report_thanks"));
   set("copy-countdown", getSetting("copy_countdown"));
   set("copy-temp-pw-banner", getSetting("copy_temp_pw_banner"));
+  set("copy-daily-task", getSetting("copy_daily_task"));
+  set("copy-daily-done", getSetting("copy_daily_done"));
+  set("copy-daily-final", getSetting("copy_daily_final"));
+  set("copy-eye-rest", getSetting("copy_eye_rest"));
+  set("copy-teacher-reminder", getSetting("copy_teacher_reminder"));
+  set("copy-daily-start", getSetting("daily_schedule_start"));
+  set("copy-daily-end", getSetting("daily_schedule_end"));
+  set("copy-daily-subjects", getSetting("daily_schedule_subjects"));
+  set("copy-daily-count", getSetting("daily_task_count"));
 }
 async function saveCopySettings() {
   const get = (id) => { const el = $(id); return el ? el.value : ""; };
@@ -2282,7 +2818,22 @@ async function saveCopySettings() {
     copy_report_thanks: get("copy-report-thanks"),
     copy_countdown: get("copy-countdown"),
     copy_temp_pw_banner: get("copy-temp-pw-banner"),
+    copy_daily_task: get("copy-daily-task"),
+    copy_daily_done: get("copy-daily-done"),
+    copy_daily_final: get("copy-daily-final"),
+    copy_eye_rest: get("copy-eye-rest"),
+    copy_teacher_reminder: get("copy-teacher-reminder"),
+    daily_schedule_start: get("copy-daily-start").trim(),
+    daily_schedule_end: get("copy-daily-end").trim(),
+    daily_schedule_subjects: get("copy-daily-subjects"),
+    daily_task_count: String(Math.max(5, Math.min(30, parseInt(get("copy-daily-count"), 10) || 10))),
   };
+  if (map.daily_schedule_start && map.daily_schedule_end
+      && parseDateStr(map.daily_schedule_start) !== null && parseDateStr(map.daily_schedule_end) !== null
+      && map.daily_schedule_start > map.daily_schedule_end) {
+    alert("每日小任務排程的開始日期不能晚於結束日期，請檢查後再儲存。");
+    return;
+  }
   let okCount = 0;
   for (const [k, v] of Object.entries(map)) { if (await saveSetting(k, v)) okCount++; }
   alert(okCount === Object.keys(map).length
@@ -2755,4 +3306,12 @@ window.__ppq = { get cloudStatus() { return cloudStatus; }, get sb() { return sb
   authPasswordForCredential, metaMustChangePassword, mustChangePassword,
   saveCurrentUser, clearSavedUser, loadSavedUser, setAuthPersistMode,
   get authPersistMode() { return authPersistMode; },
-  get currentUser() { return currentUser; } };
+  get currentUser() { return currentUser; },
+  get session() { return session; },
+  dailyPlanForDate, parseDailyScheduleSubjects, buildDailySet, loadDailyDone, markDailyDone,
+  startDailyTask, renderDailyCard,
+  eyeRestDue, maybeShowEyeReminder, dismissEyeReminder, eyeOnEnterPractice, eyeOnLeavePractice,
+  get eyeState() { return eyeState; }, set eyeState(v) { eyeState = v; },
+  ttsTextForQuestion, stripForTts, ttsSupported, pickZhVoice, speakQuestion, stopTts,
+  buildTeacherReminderMessage, generateTeacherReminder, copyTeacherReminder,
+  sessionExamMode, isInstantFeedback, isAnswerLocked, firstSentence, getSetting };
