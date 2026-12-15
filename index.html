@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="font-m">
-<div id="preview-banner" class="preview-banner hidden">🧪 測試版 — 這裡是測試環境，練習紀錄不會算進正式版</div>
+<div id="preview-banner" class="preview-banner hidden">🧪 測試版 — 測試紀錄會進正式資料庫</div>
 <header class="topbar">
   <div class="brand" onclick="goHome()" title="回首頁"><span class="brand-star">🌟</span> <span class="brand-text">個人練習平台</span></div>
   <div class="top-controls">
@@ -395,7 +395,7 @@
 <!-- 第一次用預設密碼（生日）登入的提示：可以換密碼，也可以不換 -->
 <div id="first-login-modal" class="overlay hidden">
   <div class="card welcome-modal">
-    <h2>🎉 歡迎回來！</h2>
+    <h2>🎉 第一次登入！</h2>
     <p>你現在用的是預設密碼（你的生日）。要不要換一個自己記得住的密碼？</p>
     <p class="muted small">也可以先不換，之後在首頁按「改密碼」再換。忘記密碼請找老師，老師會幫你恢復成生日。</p>
     <button class="btn btn-primary btn-block" onclick="firstLoginChangePw()">換一個密碼</button>

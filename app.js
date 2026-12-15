@@ -338,8 +338,8 @@ async function syncStudentOnLogin(cls, name) {
 }
 
 /* ---------- 版本 ---------- */
-const APP_VERSION = "v1.3.0";
-const APP_VERSION_DATE = "2026-12-10";
+const APP_VERSION = "v1.3.1";
+const APP_VERSION_DATE = "2026-12-15";
 
 /* ---------- 學生帳號（Supabase Auth＋假 email） ---------- */
 // 學生沒有 email，登入用的 email 是系統從班級＋姓名算出來的假 email（stu-<雜湊>@quiz.local），
