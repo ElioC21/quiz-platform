@@ -1,0 +1,43 @@
+# 個人練習平台：每日喚醒（A 案，2026-12-15 上線）
+#
+# 只有喚醒、沒有 backup job，因此不會產生任何含學生姓名與成績的 artifact，
+# 公開 repo 也安全。備份等 Drive 上傳（服務帳號＋Secrets）設定好後再加回來，
+# 直接進老師的 Drive。
+#
+# 注意：公開 repo 的排程 workflow 若 60 天沒有 repo 活動會被 GitHub
+# 自動停用（暑假風險），需要另外安排定期檢查。
+
+name: daily-keepalive
+
+on:
+  schedule:
+    # 每天午夜（台北時間 00:00 = UTC 16:00）跑一次
+    - cron: "0 16 * * *"
+  workflow_dispatch: # 手動跑一次驗證用
+
+jobs:
+  keepalive:
+    name: 喚醒資料庫（防 7 天暫停）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢查 repo Variables 是否已設定
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::repo Variables 未設定：需要 SUPABASE_URL 與 SUPABASE_ANON_KEY（Settings > Secrets and variables > Actions > Variables）"
+            exit 1
+          fi
+      - name: 打一次資料庫
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+        run: |
+          base="${SUPABASE_URL%/}"
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            "$base/rest/v1/practice_records?select=id&limit=1" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+          echo "keepalive http status: $code"
+          test "$code" = "200"
